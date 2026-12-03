@@ -698,6 +698,27 @@ def register(app, relay):
     def reply_targets(db, cid):
         return [member for member in model_members(db, cid) if member["model_route"] in MODEL_ROUTES or API_CONNECTION_ROUTE.fullmatch(member["model_route"])]
 
+    def select_reply_targets(db, conv, body):
+        """Select one or more bound members for a single group message."""
+        if "reply_to_contacts" not in body:
+            return reply_targets(db, conv["id"])
+        if conv["kind"] != "group":
+            raise HTTPException(422, "只有群聊可以指定回复对象")
+        requested = body["reply_to_contacts"]
+        if not isinstance(requested, list) or not 1 <= len(requested) <= MAX_MEMBERS:
+            raise HTTPException(422, "请至少指定一位群聊成员")
+        ids = [valid_id(ident) for ident in requested]
+        if len(set(ids)) != len(ids):
+            raise HTTPException(422, "回复对象不能重复")
+        member_ids = {member["id"] for member in model_members(db, conv["id"])}
+        if any(ident not in member_ids for ident in ids):
+            raise HTTPException(422, "回复对象必须属于当前群聊")
+        available = {member["id"]: member for member in reply_targets(db, conv["id"])}
+        if any(ident not in available for ident in ids):
+            raise HTTPException(409, "所选成员尚未绑定可用的回复模型")
+        # Preserve the owner's chosen order; replies are generated sequentially.
+        return [available[ident] for ident in ids]
+
     async def generate_replies(cid, message_id, recipients, voice_reply=False, call_mode=""):
         completed = 0
         try:
@@ -1222,7 +1243,8 @@ def register(app, relay):
             old=db.execute("SELECT * FROM emoi_v2_messages WHERE conversation_id=? AND nonce=?",(conv["id"],nonce)).fetchone()
             if old:
                 return {"message":view_message(old),"already_saved":True}
-            recipients = reply_targets(db, conv["id"]) if relay.get("loop_base_url") else []
+            selected_recipients = select_reply_targets(db, conv, body)
+            recipients = selected_recipients if relay.get("loop_base_url") else []
             direct_call = requested and conv["kind"] == "direct" and len(recipients) == 1
             if not direct_call and db.execute("SELECT 1 FROM emoi_v2_messages WHERE conversation_id=? AND delivery='replying'", (conv["id"],)).fetchone():
                 raise HTTPException(409, "请等这轮 AI 回复结束")
