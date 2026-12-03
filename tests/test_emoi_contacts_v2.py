@@ -552,5 +552,44 @@ class ContactIsolationTests(unittest.TestCase):
         self.assertEqual(result["messages"][0]["delivery"], "replied")
 
 
+    def test_group_can_select_reply_members_and_reject_invalid_targets(self):
+        a = self.post("/emoi/v2/contacts", {"name":"甲", "model_route":"gpt"}).json()
+        b = self.post("/emoi/v2/contacts", {"name":"乙", "model_route":"claude"}).json()
+        unbound = self.post("/emoi/v2/contacts", {"name":"未绑定"}).json()
+        outsider = self.post("/emoi/v2/contacts", {"name":"群外", "model_route":"gpt"}).json()
+        ids = [a["contact"]["id"], b["contact"]["id"], unbound["contact"]["id"]]
+        group = self.post("/emoi/v2/conversations", {"title":"指定回复测试", "members":ids}).json()["conversation"]
+        url = "/emoi/v2/conversations/" + group["id"] + "/messages"
+        called = []
+        real_client = httpx.AsyncClient
+
+        def reply(request):
+            import json
+            data = json.loads(request.content)
+            called.append(data["name"])
+            return httpx.Response(200, json={"text":data["name"] + "的回复"})
+
+        with patch("backend.emoi_contacts.httpx.AsyncClient", side_effect=lambda **kwargs:
+                   real_client(transport=httpx.MockTransport(reply), **kwargs)):
+            one = self.post(url, {"text":"只请乙回答", "nonce":uuid4().hex,
+                                  "reply_to_contacts":[b["contact"]["id"]]})
+            self.assertTrue(one.json()["model_dispatched"])
+            self.assertEqual(called, ["乙"])
+            called.clear()
+
+            two = self.post(url, {"text":"先乙再甲", "nonce":uuid4().hex,
+                                  "reply_to_contacts":[b["contact"]["id"], a["contact"]["id"]]})
+            self.assertTrue(two.json()["model_dispatched"])
+            self.assertEqual(called, ["乙", "甲"])
+
+            self.assertEqual(self.post(url, {"text":"群外不能回复", "nonce":uuid4().hex,
+                                             "reply_to_contacts":[outsider["contact"]["id"]]}).status_code, 422)
+            self.assertEqual(self.post(url, {"text":"未绑定不能回复", "nonce":uuid4().hex,
+                                             "reply_to_contacts":[unbound["contact"]["id"]]}).status_code, 409)
+            self.assertEqual(self.post(url, {"text":"不能重复", "nonce":uuid4().hex,
+                                             "reply_to_contacts":[a["contact"]["id"], a["contact"]["id"]]}).status_code, 422)
+            self.assertEqual(self.post(url, {"text":"至少选一位", "nonce":uuid4().hex,
+                                             "reply_to_contacts":[]}).status_code, 422)
+
 if __name__ == "__main__":
     unittest.main()
