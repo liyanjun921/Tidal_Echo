@@ -512,6 +512,86 @@ function open(root,{kind='contact',item,conversationId,goBack,members=[],manage}
  },'ep-home-control');
  wallpaper.textContent='更换聊天背景';
  options.append(pin,wallpaper);
+ const eligibleReplyMembers=members.filter(member=>Boolean(member.model_route));
+ const replySelectionKey='emoi-group-reply-targets-v1';
+ let selectedReplyIds=null;
+ if(kind==='group'){
+  try{
+   const saved=JSON.parse(localStorage.getItem(replySelectionKey)||'{}');
+   const raw=saved&&saved[ident];
+   if(Array.isArray(raw)){
+    const allowed=new Set(eligibleReplyMembers.map(member=>member.id));
+    const valid=[...new Set(raw.filter(id=>allowed.has(id)))];
+    if(valid.length&&valid.length<eligibleReplyMembers.length)selectedReplyIds=valid;
+   }
+  }catch{}
+ }
+ let replyButton=null;
+ function replySummary(){
+  if(kind!=='group'||selectedReplyIds===null)return '全员回复';
+  const names=eligibleReplyMembers.filter(member=>selectedReplyIds.includes(member.id)).map(member=>member.name);
+  return names.length?names.join('、')+'回复':'全员回复';
+ }
+ function updateReplyButton(){if(replyButton)replyButton.textContent='回复对象 · '+replySummary()}
+ if(kind==='group'){
+  const replyDialog=document.createElement('dialog');
+  replyDialog.className='ep-edit-dialog ep-im-reply-dialog';
+  replyDialog.setAttribute('aria-label','群聊回复对象');
+  const replyHeading=document.createElement('h2');replyHeading.textContent='群聊回复对象';
+  const replyIntro=document.createElement('p');replyIntro.textContent='默认全员依次回复。也可以指定一位或多位成员；没有绑定模型的成员不能被选中。';
+  const modeLabel=document.createElement('label');modeLabel.textContent='回复范围';
+  const mode=document.createElement('select');mode.setAttribute('aria-label','回复范围');
+  mode.append(new Option('全员回复','all'),new Option('指定成员','selected'));
+  modeLabel.append(mode);
+  const memberList=document.createElement('div');memberList.className='ep-im-reply-list';
+  const replyStatus=document.createElement('p');replyStatus.setAttribute('role','status');
+  function renderReplyMembers(){
+   memberList.replaceChildren();
+   for(const member of members){
+    const row=document.createElement('label');row.className='ep-im-reply-member';
+    const check=document.createElement('input');check.type='checkbox';check.value=member.id;
+    const canReply=Boolean(member.model_route);
+    check.checked=mode.value==='all'?canReply:(selectedReplyIds===null?canReply:selectedReplyIds.includes(member.id));
+    check.disabled=!canReply||mode.value==='all';
+    const name=document.createElement('span');name.textContent=member.name+(canReply?'':' · 未绑定回复模型');
+    row.append(check,name);memberList.append(row);
+   }
+  }
+  mode.addEventListener('change',()=>{replyStatus.textContent='';renderReplyMembers()});
+  const actions=document.createElement('footer');
+  const cancel=document.createElement('button');cancel.type='button';cancel.textContent='取消';cancel.onclick=()=>replyDialog.close();
+  const saveReply=document.createElement('button');saveReply.type='button';saveReply.className='ep-im-reply-save';saveReply.textContent='保存';
+  saveReply.onclick=()=>{
+   if(mode.value==='all')selectedReplyIds=null;
+   else{
+    const chosen=[...memberList.querySelectorAll('input[type=checkbox]:checked')].map(check=>check.value);
+    if(!chosen.length){replyStatus.textContent='至少选择一位已绑定模型的成员。';return}
+    selectedReplyIds=chosen.length===eligibleReplyMembers.length?null:chosen;
+   }
+   try{
+    const saved=JSON.parse(localStorage.getItem(replySelectionKey)||'{}');
+    if(selectedReplyIds===null)delete saved[ident];else saved[ident]=selectedReplyIds;
+    localStorage.setItem(replySelectionKey,JSON.stringify(saved));
+   }catch{
+    replyStatus.textContent='无法保存本机回复偏好，请检查浏览器存储空间。';
+    return;
+   }
+   updateReplyButton();updateReplyPlaceholder();replyDialog.close();
+  };
+  actions.append(cancel,saveReply);
+  replyDialog.append(replyHeading,replyIntro,modeLabel,memberList,replyStatus,actions);
+  root.append(replyDialog);
+  replyButton=document.createElement('button');replyButton.type='button';
+  replyButton.className='ep-home-control ep-im-reply-settings';
+  replyButton.onclick=()=>{
+   options.close();
+   mode.value=selectedReplyIds===null?'all':'selected';
+   replyStatus.textContent='';
+   renderReplyMembers();
+   replyDialog.showModal();
+  };
+  updateReplyButton();options.append(replyButton);
+ }
  if(manage){
   const label=kind==='group'?'管理群聊':'联系人档案';
   const more=button(label,'info',()=>{options.close();manage()},'ep-home-control');more.textContent=label;
@@ -535,6 +615,8 @@ function open(root,{kind='contact',item,conversationId,goBack,members=[],manage}
  const footer=document.createElement('form');footer.className='ep-im-footer';footer.id='ep-im-send-form';footer.autocomplete='off';
  const composer=document.createElement('div');composer.className='ep-im-composer';
  const input=document.createElement('textarea');input.rows=1;input.maxLength=10000;input.placeholder='iMessage';input.setAttribute('aria-label','输入消息');
+ function updateReplyPlaceholder(){input.placeholder=kind==='group'?'iMessage · '+replySummary():'iMessage'}
+ updateReplyPlaceholder();
  const submit=document.createElement('button');submit.type='submit';submit.className='ep-im-submit';submit.setAttribute('aria-label','发送消息');submit.innerHTML=icon('arrow');submit.disabled=true;
  const attach=button('添加附件','plus',()=>{input.blur();setPicker(picker.hidden)},'ep-im-attach');
  function setPicker(open){picker.hidden=!open;attach.setAttribute('aria-expanded',String(open));}
@@ -755,7 +837,12 @@ function open(root,{kind='contact',item,conversationId,goBack,members=[],manage}
   sending=true;updateSend();
   try{
    if(endpoint&&window.EmoiRelay?.enabled){
-    if(pendingRequest?.text!==text||pendingRequest?.media!==media||pendingRequest?.voice!==voice)pendingRequest={text,media,voice,nonce:crypto.randomUUID()};
+    const replyTargetKey=kind==='group'?(selectedReplyIds===null?'all':selectedReplyIds.join(',')):'';
+    if(pendingRequest?.text!==text||pendingRequest?.media!==media||pendingRequest?.voice!==voice||pendingRequest?.replyTargetKey!==replyTargetKey){
+     pendingRequest={text,media,voice,replyTargetKey,
+      replyToContacts:kind==='group'&&selectedReplyIds!==null?[...selectedReplyIds]:null,
+      nonce:crypto.randomUUID()};
+    }
     if(media?.kind==='location')pendingRequest.attachment=media;
     if(media?.sharedId)pendingRequest.attachment={kind:'sticker',id:media.sharedId};
     if(media?.file&&!pendingRequest.attachment){
@@ -763,8 +850,10 @@ function open(root,{kind='contact',item,conversationId,goBack,members=[],manage}
      pendingRequest.attachment={kind:media.kind,id:uploaded.url.split('/').pop(),duration:media.duration};
     }
     const {nonce,attachment:uploaded}=pendingRequest;
+    const requestBody={text,nonce,attachment:uploaded,voice_reply:voice};
+    if(kind==='group'&&Array.isArray(pendingRequest.replyToContacts))requestBody.reply_to_contacts=pendingRequest.replyToContacts;
     const answer=await window.EmoiRelay.request(endpoint,{method:'POST',
-     body:JSON.stringify({text,nonce,attachment:uploaded,voice_reply:voice}),timeout:media?.kind==='voice'?60000:30000});
+     body:JSON.stringify(requestBody),timeout:media?.kind==='voice'?60000:30000});
     pendingRequest=null;
     const row=answer.message;
     remoteRows=remoteRows.filter(msg=>msg.id!==row.id);
