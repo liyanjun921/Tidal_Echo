@@ -267,3 +267,32 @@ body[data-ui-mode=phone] #emoiPhoneView .ep-im-header {
     padding-top: max(7px, env(safe-area-inset-top));
   }
 }
+
+.ep-im-reply-settings {
+  display: block; width: 100%; min-height: 40px; margin-top: 8px;
+  padding: 9px 12px; border-radius: 12px; text-align: left;
+}
+.ep-im-reply-dialog {
+  width: min(420px, calc(100vw - 32px)); max-width: calc(100vw - 32px); padding: 20px !important;
+}
+.ep-im-reply-dialog h2 { margin: 0 0 10px; }
+.ep-im-reply-dialog > p, .ep-im-reply-dialog [role="status"] {
+  color: var(--im-muted, #71849a); font-size: 12px; line-height: 1.6;
+}
+.ep-im-reply-dialog > label { display: grid; gap: 7px; margin: 14px 0; color: var(--im-ink, #233e58); }
+.ep-im-reply-dialog select {
+  width: 100%; min-height: 40px; padding: 8px 10px;
+  border: 1px solid var(--im-rule, #dce4ed); border-radius: 10px;
+  background: var(--im-bar, #f6f6f8); color: var(--im-ink, #233e58);
+}
+.ep-im-reply-list { display: grid; gap: 8px; max-height: 40vh; overflow: auto; }
+.ep-im-reply-member {
+  display: flex; align-items: center; gap: 10px; padding: 10px 12px;
+  border: 1px solid var(--im-rule, #dce4ed); border-radius: 12px;
+  background: var(--im-bar, #f6f6f8); color: var(--im-ink, #233e58);
+}
+.ep-im-reply-member input { accent-color: var(--im-blue, #0065d8); }
+.ep-im-reply-member input:disabled { opacity: .45; }
+.ep-im-reply-dialog footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
+.ep-im-reply-dialog footer button { min-height: 38px; padding: 8px 14px; border: 1px solid var(--im-rule, #dce4ed); border-radius: 11px; }
+.ep-im-reply-dialog footer .ep-im-reply-save { border-color: var(--im-blue, #0065d8); background: var(--im-blue, #0065d8); color: #fff; }
