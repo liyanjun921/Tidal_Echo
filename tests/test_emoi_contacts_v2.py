@@ -590,6 +590,9 @@ class ContactIsolationTests(unittest.TestCase):
                                              "reply_to_contacts":[a["contact"]["id"], a["contact"]["id"]]}).status_code, 422)
             self.assertEqual(self.post(url, {"text":"至少选一位", "nonce":uuid4().hex,
                                              "reply_to_contacts":[]}).status_code, 422)
+            direct = "/emoi/v2/conversations/" + a["conversation_id"] + "/messages"
+            self.assertEqual(self.post(direct, {"text":"私聊不能指定", "nonce":uuid4().hex,
+                                                "reply_to_contacts":[a["contact"]["id"]]}).status_code, 422)
 
 if __name__ == "__main__":
     unittest.main()
