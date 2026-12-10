@@ -1,6 +1,7 @@
 """Scoped cross-origin access for a second cinema frontend."""
-import json
+import json as jsonlib
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -8,6 +9,7 @@ from unittest.mock import patch
 import httpx
 from fastapi.testclient import TestClient
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'examples'))
 from backend import app as relay
 
 
@@ -22,7 +24,8 @@ class FakeCinemaClient:
         return None
 
     async def request(self, method, path, json=None, content=None, headers=None):
-        return httpx.Response(200, json={"method": method, "path": path, "body": json})
+        body = json if json is not None else jsonlib.loads(content) if content else None
+        return httpx.Response(200, json={"method": method, "path": path, "body": body})
 
 
 class CinemaScopedTokenTests(unittest.TestCase):
