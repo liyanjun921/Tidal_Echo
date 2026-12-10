@@ -1,9 +1,14 @@
 """Authenticated Émoi bridge to the pinned loopback Open Watch Cinema runtime."""
 import asyncio
+import hashlib
+import hmac
 import json
 import os
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import re
+import secrets
+import sqlite3
 import uuid
 
 import httpx
@@ -19,10 +24,64 @@ VIDEO = {'.mp4', '.m4v', '.webm', '.mov', '.mkv'}
 MAX_UPLOAD = 12 * 1024 ** 3
 CHUNK = 8 * 1024 ** 2
 SAFE_PATH = re.compile(r'[A-Za-z0-9/_-]+')
+TOKEN_SCOPES = {'cinema:read', 'cinema:write'}
+ALLOWED_EXACT = {'health', 'events', 'interaction-settings', 'quick-messages',
+                 'subtitle-settings', 'viewing-settings', 'mcp-connection-info'}
+ALLOWED_PREFIXES = ('media', 'rooms', 'jobs', 'observer', 'participants', 'ai')
 
 
 def register(app, relay):
     lock = asyncio.Lock()
+    db_path = relay.get('DB_PATH') or os.environ.get('RELAY_DB', 'relay.db')
+    owner_secret = relay.get('SECRET', '')
+
+    def ensure_token_table():
+        with sqlite3.connect(db_path, timeout=10) as db:
+            db.execute("""
+                create table if not exists emoi_cinema_tokens (
+                    id text primary key,
+                    token_hash text not null unique,
+                    label text not null,
+                    scopes text not null,
+                    created_at text not null,
+                    expires_at text not null,
+                    revoked_at text
+                )
+            """)
+            db.execute("create index if not exists emoi_cinema_tokens_expiry on emoi_cinema_tokens(expires_at, revoked_at)")
+            db.commit()
+
+    def check_cinema_auth(request: Request, scope: str):
+        authorization = request.headers.get('authorization', '')
+        token = authorization[7:].strip() if authorization.startswith('Bearer ') else ''
+        if token and owner_secret and hmac.compare_digest(token, owner_secret):
+            return 'owner'
+        if not token:
+            relay['check_auth'](request)
+            return 'owner'
+        if len(token) > 512:
+            raise HTTPException(401, '影院访问令牌无效')
+        ensure_token_table()
+        digest = hashlib.sha256(token.encode('utf-8')).hexdigest()
+        with sqlite3.connect(db_path, timeout=10) as db:
+            db.row_factory = sqlite3.Row
+            row = db.execute(
+                "select id, scopes, expires_at, revoked_at from emoi_cinema_tokens where token_hash = ?",
+                (digest,)
+            ).fetchone()
+        now = datetime.now(timezone.utc)
+        if not row or row['revoked_at']:
+            raise HTTPException(401, '影院访问令牌无效或已撤销')
+        try:
+            expires = datetime.fromisoformat(row['expires_at'])
+            scopes = set(json.loads(row['scopes']))
+        except (TypeError, ValueError, json.JSONDecodeError):
+            raise HTTPException(401, '影院访问令牌记录无效') from None
+        if expires <= now:
+            raise HTTPException(401, '影院访问令牌已过期')
+        if scope not in scopes:
+            raise HTTPException(403, '影院访问令牌权限不足')
+        return row['id']
 
     async def cinema(method, path, *, body=None, timeout=30):
         try:
@@ -32,9 +91,74 @@ def register(app, relay):
         except httpx.HTTPError as exc:
             raise HTTPException(503, '私人影院尚未启动，请检查本机服务与 Node 24') from exc
 
+    @app.post('/emoi/cinema/access-tokens')
+    async def create_access_token(request: Request):
+        relay['check_auth'](request)
+        try:
+            body = await request.json()
+        except ValueError:
+            raise HTTPException(400, '令牌参数格式不正确') from None
+        requested = body.get('scopes', ['cinema:read', 'cinema:write'])
+        if not isinstance(requested, list):
+            raise HTTPException(422, 'scopes 必须是数组')
+        scopes = sorted(set(str(item) for item in requested))
+        if not scopes or not set(scopes).issubset(TOKEN_SCOPES):
+            raise HTTPException(422, '影院令牌权限范围无效')
+        try:
+            ttl = int(body.get('ttl_seconds', 43200))
+        except (TypeError, ValueError):
+            raise HTTPException(422, 'ttl_seconds 必须是整数') from None
+        if not 60 <= ttl <= 86400:
+            raise HTTPException(422, '令牌有效期必须在 60 秒至 24 小时之间')
+        label = str(body.get('label', '同帧')).strip()[:80] or '同帧'
+        token_id = str(uuid.uuid4())
+        token = secrets.token_urlsafe(32)
+        now = datetime.now(timezone.utc)
+        created_at = now.isoformat()
+        expires_at = (now + timedelta(seconds=ttl)).isoformat()
+        ensure_token_table()
+        with sqlite3.connect(db_path, timeout=10) as db:
+            db.execute(
+                'insert into emoi_cinema_tokens(id, token_hash, label, scopes, created_at, expires_at) values(?,?,?,?,?,?)',
+                (token_id, hashlib.sha256(token.encode('utf-8')).hexdigest(), label,
+                 json.dumps(scopes), created_at, expires_at)
+            )
+            db.commit()
+        return {'id': token_id, 'token': token, 'label': label, 'scopes': scopes, 'createdAt': created_at, 'expiresAt': expires_at}
+
+    @app.get('/emoi/cinema/access-tokens')
+    async def list_access_tokens(request: Request):
+        relay['check_auth'](request)
+        ensure_token_table()
+        with sqlite3.connect(db_path, timeout=10) as db:
+            db.row_factory = sqlite3.Row
+            rows = db.execute(
+                'select id, label, scopes, created_at, expires_at, revoked_at from emoi_cinema_tokens order by created_at desc limit 50'
+            ).fetchall()
+        return {'tokens': [{
+            'id': row['id'], 'label': row['label'], 'scopes': json.loads(row['scopes']),
+            'createdAt': row['created_at'], 'expiresAt': row['expires_at'], 'revokedAt': row['revoked_at']
+        } for row in rows]}
+
+    @app.delete('/emoi/cinema/access-tokens/{token_id}')
+    async def revoke_access_token(token_id: str, request: Request):
+        relay['check_auth'](request)
+        try:
+            token_id = str(uuid.UUID(token_id))
+        except ValueError:
+            raise HTTPException(404, '令牌不存在') from None
+        ensure_token_table()
+        with sqlite3.connect(db_path, timeout=10) as db:
+            result = db.execute(
+                'update emoi_cinema_tokens set revoked_at = ? where id = ? and revoked_at is null',
+                (datetime.now(timezone.utc).isoformat(), token_id)
+            )
+            db.commit()
+        return {'id': token_id, 'revoked': result.rowcount > 0}
+
     @app.get('/emoi/cinema/status')
     async def status(request: Request):
-        relay['check_auth'](request)
+        check_cinema_auth(request, 'cinema:read')
         try:
             response = await cinema('GET', '/api/health', timeout=2)
             response.raise_for_status()
@@ -44,18 +168,25 @@ def register(app, relay):
 
     @app.api_route('/emoi/cinema/api/{path:path}', methods=['GET', 'HEAD', 'POST', 'DELETE'])
     async def proxy(path: str, request: Request):
-        relay['check_auth'](request)
-        if not path or not SAFE_PATH.fullmatch(path) or '..' in path or not path.startswith(('media', 'rooms', 'jobs', 'observer/', 'health')):
+        if not path or not SAFE_PATH.fullmatch(path) or '..' in path:
             raise HTTPException(404, '影院路径不存在')
+        allowed = path in ALLOWED_EXACT or any(path == prefix or path.startswith(prefix + '/') for prefix in ALLOWED_PREFIXES)
+        if not allowed:
+            raise HTTPException(404, '影院路径不存在')
+        auth_scope = 'cinema:write' if request.method in {'POST', 'DELETE'} else 'cinema:read'
+        actor = check_cinema_auth(request, auth_scope)
+        if request.method == 'DELETE' and actor != 'owner':
+            raise HTTPException(403, '删除影院记录仅允许 Émoi 管理凭据')
         target = '/api/' + path
         if request.url.query:
             pairs = [(key, value) for key, value in request.query_params.multi_items() if key != 'token']
             if pairs:
                 from urllib.parse import urlencode
                 target += '?' + urlencode(pairs)
-        stream = request.method in {'GET', 'HEAD'} and (path.endswith('/stream') or '/subtitles/' in path or path.endswith('/ai-frame'))
+        stream = request.method in {'GET', 'HEAD'} and (path.endswith('/stream') or '/subtitles/' in path or path.endswith('/ai-frame') or path == 'events')
         if stream:
-            client = httpx.AsyncClient(base_url=BASE, timeout=httpx.Timeout(30, read=90), trust_env=False)
+            timeout = httpx.Timeout(30, read=None) if path == 'events' else httpx.Timeout(30, read=90)
+            client = httpx.AsyncClient(base_url=BASE, timeout=timeout, trust_env=False)
             try:
                 headers = {key: request.headers[key] for key in ('range', 'if-range') if key in request.headers}
                 upstream = await client.send(client.build_request(request.method, target, headers=headers), stream=True)
@@ -73,7 +204,8 @@ def register(app, relay):
                 await client.aclose()
             return StreamingResponse(upstream.aiter_raw(), status_code=upstream.status_code, headers=keep, background=BackgroundTask(cleanup))
         body = await request.body() if request.method in {'POST', 'DELETE'} else None
-        if body is not None and len(body) > 65536:
+        body_limit = 256 * 1024 if path.endswith('/notebook') or path == 'ai/notebook' else 65536
+        if body is not None and len(body) > body_limit:
             raise HTTPException(413, '影院请求过大')
         try:
             async with httpx.AsyncClient(base_url=BASE, timeout=30, trust_env=False) as client:
@@ -84,7 +216,7 @@ def register(app, relay):
 
     @app.put('/emoi/cinema/uploads/{upload_id}')
     async def upload_chunk(upload_id: uuid.UUID, request: Request):
-        relay['check_auth'](request)
+        check_cinema_auth(request, 'cinema:write')
         name = request.headers.get('x-cinema-name', '')
         try:
             from urllib.parse import unquote
@@ -124,7 +256,7 @@ def register(app, relay):
 
     @app.post('/emoi/cinema/uploads/{upload_id}/finish')
     async def finish_upload(upload_id: uuid.UUID, request: Request):
-        relay['check_auth'](request)
+        check_cinema_auth(request, 'cinema:write')
         async with lock:
             incoming = DATA / 'media' / '.incoming'
             part, meta = incoming / f'{upload_id}.part', incoming / f'{upload_id}.json'
