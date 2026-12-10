@@ -28,6 +28,8 @@ TOKEN_SCOPES = {'cinema:read', 'cinema:write'}
 ALLOWED_EXACT = {'health', 'events', 'interaction-settings', 'quick-messages',
                  'subtitle-settings', 'viewing-settings', 'mcp-connection-info'}
 ALLOWED_PREFIXES = ('media', 'rooms', 'jobs', 'observer', 'participants', 'ai')
+RESOURCE_PATH = re.compile(r'media/[a-f0-9]{24}/(?:stream|subtitles/[A-Za-z0-9_-]+)')
+RESOURCE_TICKET_TTL = 6 * 60 * 60
 
 
 def register(app, relay):
@@ -168,6 +170,79 @@ def register(app, relay):
             return {'connected': True, 'cinema': response.json()}
         except (HTTPException, httpx.HTTPError, ValueError):
             return {'connected': False, 'cinema': None}
+
+    @app.post('/emoi/cinema/resource-tickets')
+    async def create_resource_ticket(request: Request):
+        check_cinema_auth(request, 'cinema:read')
+        try:
+            body = await request.json()
+        except ValueError:
+            raise HTTPException(400, '资源地址参数格式不正确') from None
+        path = body.get('path') if isinstance(body, dict) else None
+        if not isinstance(path, str) or not RESOURCE_PATH.fullmatch(path):
+            raise HTTPException(422, '只允许为本片库的影片流或字幕签发短期地址')
+        expires = int(datetime.now(timezone.utc).timestamp()) + RESOURCE_TICKET_TTL
+        secret = relay.get('SECRET', '')
+        if not secret:
+            raise HTTPException(503, '影院签名服务尚未配置')
+        payload = f'{path}\\n{expires}'.encode('utf-8')
+        signature = hmac.new(secret.encode('utf-8'), payload, hashlib.sha256).hexdigest()
+        prefix = str(relay.get('PUBLIC_PREFIX') or '/relay').rstrip('/')
+        return {
+            'url': f'{prefix}/emoi/cinema/resource/{path}?expires={expires}&signature={signature}',
+            'expiresAt': expires,
+            'expiresIn': RESOURCE_TICKET_TTL,
+        }
+
+    @app.api_route('/emoi/cinema/resource/{path:path}', methods=['GET', 'HEAD'])
+    async def signed_resource(path: str, request: Request, expires: int, signature: str):
+        if not RESOURCE_PATH.fullmatch(path):
+            raise HTTPException(404, '影院资源不存在')
+        now = int(datetime.now(timezone.utc).timestamp())
+        if expires < now or expires > now + RESOURCE_TICKET_TTL:
+            raise HTTPException(401, '影院资源地址已过期或无效')
+        secret = relay.get('SECRET', '')
+        payload = f'{path}\\n{expires}'.encode('utf-8')
+        expected = hmac.new(secret.encode('utf-8'), payload, hashlib.sha256).hexdigest()
+        if not secret or not hmac.compare_digest(signature, expected):
+            raise HTTPException(401, '影院资源签名无效')
+        client = httpx.AsyncClient(
+            base_url=BASE, timeout=httpx.Timeout(30, read=90), trust_env=False
+        )
+        target = '/api/' + path
+        headers = {key: request.headers[key] for key in ('range', 'if-range') if key in request.headers}
+        try:
+            upstream = await client.send(
+                client.build_request(request.method, target, headers=headers), stream=True
+            )
+        except httpx.HTTPError as exc:
+            await client.aclose()
+            raise HTTPException(503, '私人影院尚未启动') from exc
+        keep = {
+            key: value for key, value in upstream.headers.items()
+            if key.lower() in {
+                'content-type', 'content-length', 'content-range', 'accept-ranges',
+                'etag', 'last-modified'
+            }
+        }
+        keep.update({
+            'x-content-type-options': 'nosniff',
+            'referrer-policy': 'no-referrer',
+            'cache-control': 'private, no-store',
+        })
+        if request.method == 'HEAD':
+            await upstream.aclose()
+            await client.aclose()
+            return Response(status_code=upstream.status_code, headers=keep)
+
+        async def cleanup():
+            await upstream.aclose()
+            await client.aclose()
+
+        return StreamingResponse(
+            upstream.aiter_raw(), status_code=upstream.status_code,
+            headers=keep, background=BackgroundTask(cleanup)
+        )
 
     @app.api_route('/emoi/cinema/api/{path:path}', methods=['GET', 'HEAD', 'POST', 'DELETE'])
     async def proxy(path: str, request: Request):
