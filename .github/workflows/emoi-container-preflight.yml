@@ -35,6 +35,13 @@ jobs:
             -v "$PWD/tests:/app/tests:ro" \
             emoi:preflight \
             python -m unittest discover -s tests -p test_emoi.py -k BrainRouteTests
+      - name: Test scoped cinema tokens and shared notebook proxy
+        run: |
+          docker run --rm \
+            -e RELAY_SECRET=ci-preflight-only \
+            -v "$PWD/tests:/app/tests:ro" \
+            emoi:preflight \
+            python -m unittest discover -s tests -p test_emoi_cinema_tokens.py -v
       - name: Start a fresh persistent volume
         run: |
           docker volume create emoi-preflight
