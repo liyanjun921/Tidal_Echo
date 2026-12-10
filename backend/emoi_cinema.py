@@ -85,7 +85,8 @@ def register(app, relay):
         now = datetime.now(timezone.utc)
         if not row or row['revoked_at']:
             raise HTTPException(401, '影院访问令牌无效或已撤销')
-        if not row['origin'] or request.headers.get('origin') != row['origin']:
+        if (not row['origin'] or row['origin'] not in set(relay.get('ALLOW_ORIGINS') or [])
+                or request.headers.get('origin') != row['origin']):
             raise HTTPException(403, '影院访问令牌不适用于当前网站来源')
         try:
             expires = datetime.fromisoformat(row['expires_at'])
@@ -225,7 +226,7 @@ def register(app, relay):
                 raise HTTPException(401, '影院访问令牌已失效')
             if 'cinema:read' not in json.loads(row[3]):
                 raise HTTPException(403, '影院访问令牌权限不足')
-            if request.headers.get('origin') != row[2]:
+            if row[2] not in set(relay.get('ALLOW_ORIGINS') or []) or request.headers.get('origin') != row[2]:
                 raise HTTPException(403, '影院资源不适用于当前网站来源')
         secret = relay.get('SECRET', '')
         payload = (path + ':' + str(expires) + ':' + actor).encode('utf-8')
@@ -476,4 +477,4 @@ def register(app, relay):
             raise HTTPException(503, '影片已保存；影院扫描暂未完成，请点重新扫描')
         return {'name': name, 'items': response.json()['items']}
 
-    return {'status': status}
+    return {'status': status, 'check_auth': check_cinema_auth, 'check_owner_auth': check_owner_auth}

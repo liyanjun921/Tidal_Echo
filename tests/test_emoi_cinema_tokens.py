@@ -33,7 +33,7 @@ class FakeCinemaClient:
 
     async def request(self, method, path, json=None, content=None, headers=None):
         body = json if json is not None else jsonlib.loads(content) if content else None
-        return httpx.Response(200, json={"method": method, "path": path, "body": body})
+        return httpx.Response(200, json={"method": method, "path": path, "body": body, "headers": headers})
 
 
 class FakeStreamResponse:
@@ -163,6 +163,31 @@ class CinemaScopedTokenTests(unittest.TestCase):
         self.assertEqual(response.status_code, 206)
         self.client.delete('/emoi/cinema/access-tokens/' + issued['id'], headers=self.owner_headers)
         self.assertEqual(self.client.get(path, headers={'Origin': self.origin}).status_code, 401)
+
+    def test_origin_removed_from_whitelist_invalidates_token(self):
+        issued = self.issue()
+        with patch.object(relay, 'ALLOW_ORIGINS', []):
+            response = self.client.get('/emoi/cinema/api/health', headers={
+                'Authorization': 'Bearer ' + issued['token'], 'Origin': self.origin})
+        self.assertEqual(response.status_code, 403)
+
+    def test_token_database_contains_only_hashes(self):
+        issued = self.issue()
+        with sqlite3.connect(self.db_path) as db:
+            row = db.execute('select token_hash from emoi_cinema_tokens where id=?', (issued['id'],)).fetchone()
+        self.assertEqual(row[0], hashlib.sha256(issued['token'].encode()).hexdigest())
+        self.assertNotEqual(row[0], issued['token'])
+
+    def test_proxy_forwards_native_concurrency_guards_but_not_bearer(self):
+        issued = self.issue()
+        headers = {'Authorization': 'Bearer ' + issued['token'], 'Origin': self.origin,
+                   'x-owc-expected-room': 'expected-room', 'x-owc-expected-seek-version': '7'}
+        with patch('backend.emoi_cinema.httpx.AsyncClient', FakeCinemaClient):
+            result = self.client.get('/emoi/cinema/api/ai/tick', headers=headers)
+        self.assertEqual(result.status_code, 200, result.text)
+        forwarded = result.json()['headers']
+        self.assertEqual(forwarded['x-owc-expected-seek-version'], '7')
+        self.assertNotIn('authorization', forwarded)
 
     def test_scoped_token_is_bound_to_the_exact_allowed_origin(self):
         issued = self.issue()
