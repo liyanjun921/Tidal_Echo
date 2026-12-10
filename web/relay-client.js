@@ -170,7 +170,7 @@ window.EmoiRelay={get enabled(){return !!secret},get base(){return config.base},
   const match=String(path||'').match(/^\/api\/(media\/[a-f0-9]{24}\/(?:stream|subtitles\/[A-Za-z0-9_-]+))$/);
   if(!secret||!match)throw Error('影院资源地址不正确');
   const ticket=await json('/emoi/cinema/resource-tickets','POST',{path:match[1]});
-  return new URL(ticket.url,apiUrl('/')).href;
+  return new URL(ticket.url,new URL(config.base,location.href).origin).href;
  },
  select(room){activeRoom=room;if(secret)load(room).catch(e=>toast(e.message))},
  send(room,text,attachments,nonce){return json(`/emoi/rooms/${room}/send`,'POST',{text,attachments,nonce})},
