@@ -1,0 +1,10 @@
+PASS same room and media through owner and scoped browser Origin
+PASS bidirectional messages, nonce replay, durable cursor catch-up without duplicates
+PASS native notebook both directions, idempotent creation and stale-field conflict 409
+PASS playback compare-and-set rejects concurrent stale updates
+PASS actual video Range/HEAD/seek byte ranges, CORS and converted WebVTT subtitles
+PASS live fetch-compatible SSE carries actual message invalidation
+PASS both processes restarted; same SQLite notes, messages, token and media persist
+PASS archive is read-only in both entrances
+PASS revocation blocks API and previously issued signed resources
+PASS SQLite integrity; one native business database (relay token store is separate auth state)

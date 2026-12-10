@@ -38,3 +38,7 @@ Thumbs.db
 *.bak-*
 .idea/
 .vscode/
+
+# Private Émoi runtime databases
+emoi.db
+emoi.db-*

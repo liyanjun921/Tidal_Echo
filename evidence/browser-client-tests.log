@@ -1,0 +1,13 @@
+✔ resource requests share one pending ticket; path/credential never enters URL (4.944562ms)
+✔ absolute URLs cannot be used to exfiltrate bearer credentials (1.457621ms)
+✔ destroying a player cancels timers/listeners and ignores in-flight ticket (1.610501ms)
+✔ fetch SSE decodes chunk boundaries and catches up on each connection (2.385977ms)
+✔ renewal preserves position and playback preferences; subtitles are requested on selection (2.076191ms)
+ℹ tests 5
+ℹ suites 0
+ℹ pass 5
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 158.936301

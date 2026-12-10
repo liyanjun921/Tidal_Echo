@@ -1,0 +1,22 @@
+[
+  {
+    "path": "/readyz",
+    "status": 200,
+    "response": "{\"ok\":true}"
+  },
+  {
+    "path": "/relay/healthz",
+    "status": 200,
+    "response": "{\"ok\":true,\"plugin_subs\":0,\"app_subs\":0}"
+  },
+  {
+    "path": "/relay/emoi/cinema/status",
+    "status": 401,
+    "response": "{\"detail\":\"unauthorized\"}"
+  },
+  {
+    "path": "/relay/emoi/cinema/access-tokens",
+    "status": 404,
+    "response": "{\"detail\":\"Not Found\"}"
+  }
+]

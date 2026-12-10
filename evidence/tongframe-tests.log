@@ -1,0 +1,24 @@
+npm warn Unknown env config "http-proxy". This will stop working in the next major version of npm. See `npm help npmrc` for supported config options.
+
+> test
+> node --test scripts/test.mjs
+
+✔ browser source parses; metadata discovery is available without access to records (8.212824ms)
+✔ opening, real image delivery, spoiler gate, messages, ownership and archive lifecycle (24.143743ms)
+✔ concurrent updates retain every distinct message (2.457424ms)
+✔ listener is opt-in, waits five minutes, and stops after an unacknowledged request (26.552018ms)
+✔ paused or hidden film does not send, and reply acknowledgement restarts the interval (28.54222ms)
+✔ listener host rejection stops without a retry loop; room ending stops it (12.555632ms)
+✔ five-minute film context includes older frames and preserves the playback boundary (25.60162ms)
+✔ a single test does not silently enable recurring listening (7.076055ms)
+✔ native host gets a nonzero initial height and updated size without starting playback requests (4.057859ms)
+✔ render tool resolves a fresh UI resource; cached v1 URI also remains readable (1.624221ms)
+✔ basic entry uses a fresh tool and template with no movie-room dependency (7.403958ms)
+ℹ tests 11
+ℹ suites 0
+ℹ pass 11
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 289.958193

@@ -2,7 +2,7 @@ name: Émoi container preflight
 
 on:
   push:
-    branches: [main, codex/emoi-internal-migration]
+    branches: [main, codex/emoi-internal-migration, feature/emoi-cinema-shared-data-2026-12-10]
   pull_request:
   workflow_dispatch:
 
@@ -28,6 +28,28 @@ jobs:
           rm .env
       - name: Build the release image
         run: docker build -f Dockerfile.emoi -t emoi:preflight .
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Verify and test the pinned Open Watch Cinema source
+        run: |
+          git clone --depth 1 --branch feature/shared-cinema-bridge-2026-12-10 https://github.com/liyanjun921/open-watch-cinema.git /tmp/open-watch-cinema
+          test "$(git -C /tmp/open-watch-cinema rev-parse HEAD)" = "3b5f49e9fd0f3021b08777a952ca7a57728594bd"
+          cd /tmp/open-watch-cinema
+          npm run check
+          npm test
+          cd "$GITHUB_WORKSPACE"
+          node --check web/relay-client.js
+          node --check web/cinema-bridge.js
+          node --check web/cinema-notebook.js
+          node --check web/cinema-shared-ui.js
+          node --test tests/cinema-bridge.test.mjs
+          node --check web/cinema.js
+          node --check web/sw.js
+      - name: Test the pinned cinema Python storyboard pipeline
+        run: |
+          docker run --rm emoi:preflight python -m unittest discover -s /app/backend/vendor/open_watch_cinema/observer -p 'test_worker.py' -v
+          docker run --rm emoi:preflight sh -lc "cd /app/backend/vendor/open_watch_cinema && python -m unittest discover -s tests/visuals -p 'test_*.py' -v"
       - name: Check initial routing and saved override
         run: |
           docker run --rm \
@@ -35,6 +57,21 @@ jobs:
             -v "$PWD/tests:/app/tests:ro" \
             emoi:preflight \
             python -m unittest discover -s tests -p test_emoi.py -k BrainRouteTests
+      - name: Test scoped cinema tokens and shared notebook proxy
+        run: |
+          docker run --rm \
+            -e RELAY_SECRET=ci-preflight-only \
+            -v "$PWD/tests:/app/tests:ro" \
+            emoi:preflight \
+            python -m unittest discover -s tests -p test_emoi_cinema_tokens.py -v
+      - name: Test real shared cinema runtime and restart persistence
+        run: |
+          mkdir -p evidence
+          set -o pipefail
+          docker run --rm \
+            -v "$PWD/tests:/app/tests:ro" \
+            emoi:preflight \
+            python -u tests/cinema_shared_runtime.py | tee evidence/shared-runtime.log
       - name: Start a fresh persistent volume
         run: |
           docker volume create emoi-preflight
@@ -97,6 +134,43 @@ jobs:
           assert stored["summary"] == event["summary"]
           print("Room 30-minute preset, independent scope, and durable wake inbox: OK")
           PY
+      - name: Verify cinema data survives container restart
+        run: |
+          python - <<'PYCODE'
+          import json, subprocess, time, urllib.request, uuid
+          base = 'http://127.0.0.1:18080/relay/emoi/cinema'
+          def call(path, method='GET', payload=None, extra=None):
+              request = urllib.request.Request(base + path, method=method,
+                  data=None if payload is None else json.dumps(payload).encode(),
+                  headers={'Authorization':'Bearer ci-preflight-only','Content-Type':'application/json',**(extra or {})})
+              with urllib.request.urlopen(request, timeout=20) as response:
+                  return json.load(response)
+          subprocess.run(['docker','exec','emoi-preflight','ffmpeg','-v','error','-f','lavfi','-i','color=c=blue:size=160x90:rate=24','-t','2','-c:v','libx264','/data/cinema/media/ci-persistence.mp4'],check=True)
+          for attempt in range(80):
+              call('/api/media/rescan','POST',{})
+              items=call('/api/media')['items']
+              if items: break
+              time.sleep(.2)
+          assert items
+          room=call('/api/rooms/open','POST',{'mediaId':items[0]['id']})['room']
+          call('/api/rooms/'+room['id']+'/notebook','POST',{'kind':'note','text':'container restart persistence'}, {'Idempotency-Key':str(uuid.uuid4())})
+          subprocess.run(['docker','restart','emoi-preflight'],check=True)
+          for attempt in range(90):
+              try:
+                  if call('/status')['connected']: break
+              except Exception: pass
+              time.sleep(1)
+          snapshot=call('/api/rooms/'+room['id']+'/notebook')
+          assert snapshot['entries'][0]['text']=='container restart persistence'
+          print('Actual Docker container restart with named volume retained native notebook and room: PASS')
+          PYCODE
+      - name: Upload cinema verification evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: shared-cinema-verification
+          path: evidence/
+          if-no-files-found: warn
       - name: Inspect failures and remove test data
         if: always()
         run: |
