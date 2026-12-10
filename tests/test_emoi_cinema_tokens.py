@@ -1,6 +1,9 @@
 """Scoped cross-origin access for a second cinema frontend."""
+import hashlib
+import hmac
 import json as jsonlib
 from pathlib import Path
+from urllib.parse import parse_qs, urlparse
 import sys
 import tempfile
 import unittest
@@ -26,6 +29,40 @@ class FakeCinemaClient:
     async def request(self, method, path, json=None, content=None, headers=None):
         body = json if json is not None else jsonlib.loads(content) if content else None
         return httpx.Response(200, json={"method": method, "path": path, "body": body})
+
+
+class FakeStreamResponse:
+    status_code = 206
+    headers = {
+        "content-type": "video/mp4",
+        "content-length": "4",
+        "content-range": "bytes 0-3/10",
+        "accept-ranges": "bytes",
+    }
+
+    async def aclose(self):
+        return None
+
+    async def aiter_raw(self):
+        yield b"data"
+
+
+class FakeStreamingClient:
+    last_request = None
+
+    def __init__(self, **kwargs):
+        self.kwargs = kwargs
+
+    def build_request(self, method, path, headers=None):
+        request = {"method": method, "path": path, "headers": headers or {}}
+        type(self).last_request = request
+        return request
+
+    async def send(self, request, stream=False):
+        return FakeStreamResponse()
+
+    async def aclose(self):
+        return None
 
 
 class CinemaScopedTokenTests(unittest.TestCase):
@@ -136,6 +173,70 @@ class CinemaScopedTokenTests(unittest.TestCase):
             response.headers.get("access-control-allow-origin"),
             "https://xlc-cinema-web.uzhem20.chatgpt.site",
         )
+
+
+    def test_read_token_can_mint_short_lived_video_and_subtitle_urls(self):
+        issued = self.issue()
+        headers = {"Authorization": "Bearer " + issued["token"]}
+        media_id = "a" * 24
+        for resource in (f"media/{media_id}/stream", f"media/{media_id}/subtitles/zh"):
+            response = self.client.post(
+                "/emoi/cinema/resource-tickets",
+                headers=headers,
+                json={"path": resource},
+            )
+            self.assertEqual(response.status_code, 200, response.text)
+            ticket = response.json()
+            parsed = urlparse(ticket["url"])
+            query = parse_qs(parsed.query)
+            self.assertTrue(parsed.path.endswith("/emoi/cinema/resource/" + resource))
+            self.assertEqual(ticket["expiresIn"], 6 * 60 * 60)
+            self.assertGreater(int(query["expires"][0]), 0)
+            self.assertEqual(len(query["signature"][0]), 64)
+            self.assertNotIn(issued["token"], ticket["url"])
+
+    def test_only_read_scope_can_mint_resource_tickets_and_paths_are_allowlisted(self):
+        write_only = self.issue(("cinema:write",))
+        denied = self.client.post(
+            "/emoi/cinema/resource-tickets",
+            headers={"Authorization": "Bearer " + write_only["token"]},
+            json={"path": "media/" + "a" * 24 + "/stream"},
+        )
+        self.assertEqual(denied.status_code, 403)
+
+        issued = self.issue()
+        invalid = self.client.post(
+            "/emoi/cinema/resource-tickets",
+            headers={"Authorization": "Bearer " + issued["token"]},
+            json={"path": "rooms/" + "a" * 36 + "/messages"},
+        )
+        self.assertEqual(invalid.status_code, 422)
+
+    def test_signed_video_resource_preserves_range_and_rejects_tampering(self):
+        media_id = "b" * 24
+        resource = f"media/{media_id}/stream"
+        expires = int(__import__("time").time()) + 300
+        payload = f"{resource}\\\\n{expires}".encode("utf-8")
+        signature = hmac.new(self.owner_secret.encode(), payload, hashlib.sha256).hexdigest()
+        url = f"/emoi/cinema/resource/{resource}?expires={expires}&signature={signature}"
+
+        with patch("backend.emoi_cinema.httpx.AsyncClient", FakeStreamingClient):
+            response = self.client.get(url, headers={"Range": "bytes=0-3"})
+        self.assertEqual(response.status_code, 206, response.text)
+        self.assertEqual(response.content, b"data")
+        self.assertEqual(response.headers.get("content-range"), "bytes 0-3/10")
+        self.assertEqual(FakeStreamingClient.last_request["path"], "/api/" + resource)
+        self.assertEqual(FakeStreamingClient.last_request["headers"]["range"], "bytes=0-3")
+
+        tampered = self.client.get(
+            f"/emoi/cinema/resource/{resource}?expires={expires}&signature={'0' * 64}"
+        )
+        self.assertEqual(tampered.status_code, 401)
+
+        expired = self.client.get(
+            f"/emoi/cinema/resource/{resource}?expires={expires - 1000}&signature={signature}"
+        )
+        self.assertEqual(expired.status_code, 401)
 
 
 if __name__ == "__main__":
