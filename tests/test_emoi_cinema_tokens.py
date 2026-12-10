@@ -216,7 +216,7 @@ class CinemaScopedTokenTests(unittest.TestCase):
         media_id = "b" * 24
         resource = f"media/{media_id}/stream"
         expires = int(__import__("time").time()) + 300
-        payload = f"{resource}\\\\n{expires}".encode("utf-8")
+        payload = (resource + ":" + str(expires)).encode("utf-8")
         signature = hmac.new(self.owner_secret.encode(), payload, hashlib.sha256).hexdigest()
         url = f"/emoi/cinema/resource/{resource}?expires={expires}&signature={signature}"
 
