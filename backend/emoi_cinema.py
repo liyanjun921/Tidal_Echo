@@ -120,7 +120,7 @@ def register(app, relay):
         created_at = now.isoformat()
         expires_at = (now + timedelta(seconds=ttl)).isoformat()
         ensure_token_table()
-        with sqlite3.connect(db_path, timeout=10) as db:
+        with sqlite3.connect(database_path(), timeout=10) as db:
             db.execute(
                 'insert into emoi_cinema_tokens(id, token_hash, label, scopes, created_at, expires_at) values(?,?,?,?,?,?)',
                 (token_id, hashlib.sha256(token.encode('utf-8')).hexdigest(), label,
@@ -133,7 +133,7 @@ def register(app, relay):
     async def list_access_tokens(request: Request):
         relay['check_auth'](request)
         ensure_token_table()
-        with sqlite3.connect(db_path, timeout=10) as db:
+        with sqlite3.connect(database_path(), timeout=10) as db:
             db.row_factory = sqlite3.Row
             rows = db.execute(
                 'select id, label, scopes, created_at, expires_at, revoked_at from emoi_cinema_tokens order by created_at desc limit 50'
@@ -151,7 +151,7 @@ def register(app, relay):
         except ValueError:
             raise HTTPException(404, '令牌不存在') from None
         ensure_token_table()
-        with sqlite3.connect(db_path, timeout=10) as db:
+        with sqlite3.connect(database_path(), timeout=10) as db:
             result = db.execute(
                 'update emoi_cinema_tokens set revoked_at = ? where id = ? and revoked_at is null',
                 (datetime.now(timezone.utc).isoformat(), token_id)
