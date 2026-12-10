@@ -44,6 +44,7 @@ def register(app, relay):
                     id text primary key,
                     token_hash text not null unique,
                     label text not null,
+                    origin text not null default '',
                     scopes text not null,
                     created_at text not null,
                     expires_at text not null,
@@ -51,6 +52,9 @@ def register(app, relay):
                 )
             """)
             db.execute("create index if not exists emoi_cinema_tokens_expiry on emoi_cinema_tokens(expires_at, revoked_at)")
+            columns = {row[1] for row in db.execute('pragma table_info(emoi_cinema_tokens)').fetchall()}
+            if 'origin' not in columns:
+                db.execute("alter table emoi_cinema_tokens add column origin text not null default ''")
             db.commit()
 
     def check_cinema_auth(request: Request, scope: str):
@@ -69,12 +73,14 @@ def register(app, relay):
         with sqlite3.connect(database_path(), timeout=10) as db:
             db.row_factory = sqlite3.Row
             row = db.execute(
-                "select id, scopes, expires_at, revoked_at from emoi_cinema_tokens where token_hash = ?",
+                "select id, origin, scopes, expires_at, revoked_at from emoi_cinema_tokens where token_hash = ?",
                 (digest,)
             ).fetchone()
         now = datetime.now(timezone.utc)
         if not row or row['revoked_at']:
             raise HTTPException(401, '影院访问令牌无效或已撤销')
+        if not row['origin'] or request.headers.get('origin') != row['origin']:
+            raise HTTPException(403, '影院访问令牌不适用于当前网站来源')
         try:
             expires = datetime.fromisoformat(row['expires_at'])
             scopes = set(json.loads(row['scopes']))
@@ -116,6 +122,10 @@ def register(app, relay):
         if not 60 <= ttl <= 86400:
             raise HTTPException(422, '令牌有效期必须在 60 秒至 24 小时之间')
         label = str(body.get('label', '同帧')).strip()[:80] or '同帧'
+        origin = body.get('origin')
+        allowed_origins = set(relay.get('ALLOW_ORIGINS') or [])
+        if not isinstance(origin, str) or origin not in allowed_origins:
+            raise HTTPException(422, '必须选择已配置 CORS 白名单中的精确网站 Origin')
         token_id = str(uuid.uuid4())
         token = secrets.token_urlsafe(32)
         now = datetime.now(timezone.utc)
@@ -124,12 +134,12 @@ def register(app, relay):
         ensure_token_table()
         with sqlite3.connect(database_path(), timeout=10) as db:
             db.execute(
-                'insert into emoi_cinema_tokens(id, token_hash, label, scopes, created_at, expires_at) values(?,?,?,?,?,?)',
-                (token_id, hashlib.sha256(token.encode('utf-8')).hexdigest(), label,
+                'insert into emoi_cinema_tokens(id, token_hash, label, origin, scopes, created_at, expires_at) values(?,?,?,?,?,?,?)',
+                (token_id, hashlib.sha256(token.encode('utf-8')).hexdigest(), label, origin,
                  json.dumps(scopes), created_at, expires_at)
             )
             db.commit()
-        return {'id': token_id, 'token': token, 'label': label, 'scopes': scopes, 'createdAt': created_at, 'expiresAt': expires_at}
+        return {'id': token_id, 'token': token, 'label': label, 'origin': origin, 'scopes': scopes, 'createdAt': created_at, 'expiresAt': expires_at}
 
     @app.get('/emoi/cinema/access-tokens')
     async def list_access_tokens(request: Request):
@@ -138,10 +148,10 @@ def register(app, relay):
         with sqlite3.connect(database_path(), timeout=10) as db:
             db.row_factory = sqlite3.Row
             rows = db.execute(
-                'select id, label, scopes, created_at, expires_at, revoked_at from emoi_cinema_tokens order by created_at desc limit 50'
+                'select id, label, origin, scopes, created_at, expires_at, revoked_at from emoi_cinema_tokens order by created_at desc limit 50'
             ).fetchall()
         return {'tokens': [{
-            'id': row['id'], 'label': row['label'], 'scopes': json.loads(row['scopes']),
+            'id': row['id'], 'label': row['label'], 'origin': row['origin'], 'scopes': json.loads(row['scopes']),
             'createdAt': row['created_at'], 'expiresAt': row['expires_at'], 'revokedAt': row['revoked_at']
         } for row in rows]}
 
