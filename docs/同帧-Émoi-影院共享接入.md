@@ -10,7 +10,7 @@
 - 同帧使用单独签发的影院访问令牌。
 - 同帧不得保存或发送完整的 `RELAY_SECRET`。
 - 影院访问令牌只通过 `Authorization: Bearer <token>` 请求头发送，不放进 URL、查询参数或日志。
-- 影院访问令牌可以撤销；当前允许的 scope 是 `cinema:read` 与 `cinema:write`，有效期由服务端限制在 60 秒至 24 小时。
+- 影院访问令牌可以撤销，并绑定到一个精确的、已加入 CORS 白名单的 Origin；其他网站即使拿到令牌也不能通过浏览器调用。当前允许的 scope 是 `cinema:read` 与 `cinema:write`，有效期由服务端限制在 60 秒至 24 小时。
 
 ## API 根地址
 
@@ -31,7 +31,7 @@ POST /relay/emoi/cinema/access-tokens
 Authorization: Bearer <owner-secret>
 Content-Type: application/json
 
-{"label":"同帧","scopes":["cinema:read","cinema:write"],"ttl_seconds":43200}
+{"label":"同帧","origin":"https://xlc-cinema-web.uzhem20.chatgpt.site","scopes":["cinema:read","cinema:write"],"ttl_seconds":43200}
 ```
 
 令牌只在创建响应中返回一次。列表接口不会再次返回明文令牌。丢失时撤销旧令牌并重新签发。
