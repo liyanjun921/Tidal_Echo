@@ -1,4 +1,9 @@
 """Scoped cross-origin access for a second cinema frontend."""
+import os
+os.environ.setdefault("RELAY_SECRET", "local-test-only")
+os.environ.setdefault("RELAY_ALLOW_ORIGINS", "https://xlc-cinema-web.uzhem20.chatgpt.site")
+import sqlite3
+from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
 import json as jsonlib
@@ -113,7 +118,7 @@ class CinemaScopedTokenTests(unittest.TestCase):
         listed = self.client.get("/emoi/cinema/access-tokens", headers=self.owner_headers)
         self.assertEqual(listed.status_code, 200, listed.text)
         self.assertEqual(listed.json()["tokens"][0]["id"], issued["id"])
-        self.assertNotIn(issued["token"], json.dumps(listed.json()))
+        self.assertNotIn(issued["token"], jsonlib.dumps(listed.json()))
 
         revoked = self.client.delete(
             "/emoi/cinema/access-tokens/" + issued["id"], headers=self.owner_headers
@@ -126,6 +131,38 @@ class CinemaScopedTokenTests(unittest.TestCase):
             headers={"Authorization": "Bearer " + issued["token"], "Origin": self.origin},
         )
         self.assertEqual(denied.status_code, 401)
+
+    def test_all_management_operations_require_owner_bearer(self):
+        issued = self.issue()
+        for headers, suffix in (({}, '?token=' + self.owner_secret),
+                                ({'Authorization': 'Bearer ' + issued['token'], 'Origin': self.origin}, '')):
+            for method, path, body in (('GET', '/access-tokens', None),
+                                       ('DELETE', '/access-tokens/' + issued['id'], None),
+                                       ('POST', '/access-tokens', {})):
+                response = self.client.request(method, '/emoi/cinema' + path + suffix, headers=headers, json=body)
+                self.assertEqual(response.status_code, 401, (method, response.text))
+
+    def test_expired_token_and_missing_origin_are_rejected(self):
+        issued = self.issue()
+        headers = {'Authorization': 'Bearer ' + issued['token']}
+        self.assertEqual(self.client.get('/emoi/cinema/api/health', headers=headers).status_code, 403)
+        with sqlite3.connect(self.db_path) as db:
+            db.execute('update emoi_cinema_tokens set expires_at=? where id=?',
+                       ((datetime.now(timezone.utc)-timedelta(seconds=1)).isoformat(), issued['id']))
+        headers['Origin'] = self.origin
+        self.assertEqual(self.client.get('/emoi/cinema/api/health', headers=headers).status_code, 401)
+
+    def test_existing_resource_ticket_is_invalid_after_revoke(self):
+        issued = self.issue()
+        headers = {'Authorization': 'Bearer ' + issued['token'], 'Origin': self.origin}
+        ticket = self.client.post('/emoi/cinema/resource-tickets', headers=headers,
+                                  json={'path': 'media/' + 'a'*24 + '/stream'}).json()
+        path = ticket['url'].removeprefix('/relay')
+        with patch('backend.emoi_cinema.httpx.AsyncClient', FakeStreamingClient):
+            response = self.client.get(path, headers={'Origin': self.origin})
+        self.assertEqual(response.status_code, 206)
+        self.client.delete('/emoi/cinema/access-tokens/' + issued['id'], headers=self.owner_headers)
+        self.assertEqual(self.client.get(path, headers={'Origin': self.origin}).status_code, 401)
 
     def test_scoped_token_is_bound_to_the_exact_allowed_origin(self):
         issued = self.issue()
@@ -172,7 +209,7 @@ class CinemaScopedTokenTests(unittest.TestCase):
             write = self.client.post(
                 f"/emoi/cinema/api/rooms/{room_id}/notebook",
                 headers=headers,
-                json={"action": "write", "text": "共同手记"},
+                json={"id": room_id, "text": "共同手记", "expectedVersion": 1},
             )
             self.assertEqual(write.status_code, 200, write.text)
             self.assertEqual(write.json()["body"]["text"], "共同手记")
@@ -181,7 +218,7 @@ class CinemaScopedTokenTests(unittest.TestCase):
         issued = self.issue()
         response = self.client.get(
             "/emoi/cinema/api/library",
-            headers={"Authorization": "Bearer " + issued["token"]},
+            headers={"Authorization": "Bearer " + issued["token"], "Origin": self.origin},
         )
         self.assertEqual(response.status_code, 404)
 
@@ -203,7 +240,7 @@ class CinemaScopedTokenTests(unittest.TestCase):
 
     def test_read_token_can_mint_short_lived_video_and_subtitle_urls(self):
         issued = self.issue()
-        headers = {"Authorization": "Bearer " + issued["token"]}
+        headers = {"Authorization": "Bearer " + issued["token"], "Origin": self.origin}
         media_id = "a" * 24
         for resource in (f"media/{media_id}/stream", f"media/{media_id}/subtitles/zh"):
             response = self.client.post(
@@ -233,7 +270,7 @@ class CinemaScopedTokenTests(unittest.TestCase):
         issued = self.issue()
         invalid = self.client.post(
             "/emoi/cinema/resource-tickets",
-            headers={"Authorization": "Bearer " + issued["token"]},
+            headers={"Authorization": "Bearer " + issued["token"], "Origin": self.origin},
             json={"path": "rooms/" + "a" * 36 + "/messages"},
         )
         self.assertEqual(invalid.status_code, 422)
@@ -242,7 +279,7 @@ class CinemaScopedTokenTests(unittest.TestCase):
         media_id = "b" * 24
         resource = f"media/{media_id}/stream"
         expires = int(__import__("time").time()) + 300
-        payload = (resource + ":" + str(expires)).encode("utf-8")
+        payload = (resource + ":" + str(expires) + ":owner").encode("utf-8")
         signature = hmac.new(self.owner_secret.encode(), payload, hashlib.sha256).hexdigest()
         url = f"/emoi/cinema/resource/{resource}?expires={expires}&signature={signature}"
 

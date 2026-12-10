@@ -166,6 +166,7 @@ function wire(){
  if(!preview&&'serviceWorker'in navigator)navigator.serviceWorker.register('./sw.js').catch(()=>toast('离线缓存暂不可用，在线聊天不受影响'));
 }
 window.EmoiRelay={get enabled(){return !!secret},get base(){return config.base},request,json,load,memories,media,tts,settings,connect,wire,pending,keepPending,clearPending,workspace,
+ cinemaClient(){return CinemaBridge.createClient({base:new URL(config.base,location.href).href.replace(/\/$/,'')+'/emoi/cinema',token:secret})},
  async cinemaResourceUrl(path){
   const match=String(path||'').match(/^\/api\/(media\/[a-f0-9]{24}\/(?:stream|subtitles\/[A-Za-z0-9_-]+))$/);
   if(!secret||!match)throw Error('影院资源地址不正确');

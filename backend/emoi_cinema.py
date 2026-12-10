@@ -149,7 +149,7 @@ def register(app, relay):
 
     @app.get('/emoi/cinema/access-tokens')
     async def list_access_tokens(request: Request):
-        relay['check_auth'](request)
+        check_owner_auth(request)
         ensure_token_table()
         with sqlite3.connect(database_path(), timeout=10) as db:
             db.row_factory = sqlite3.Row
@@ -163,7 +163,7 @@ def register(app, relay):
 
     @app.delete('/emoi/cinema/access-tokens/{token_id}')
     async def revoke_access_token(token_id: str, request: Request):
-        relay['check_auth'](request)
+        check_owner_auth(request)
         try:
             token_id = str(uuid.UUID(token_id))
         except ValueError:
@@ -189,7 +189,7 @@ def register(app, relay):
 
     @app.post('/emoi/cinema/resource-tickets')
     async def create_resource_ticket(request: Request):
-        check_cinema_auth(request, 'cinema:read')
+        actor = check_cinema_auth(request, 'cinema:read')
         try:
             body = await request.json()
         except ValueError:
@@ -201,24 +201,34 @@ def register(app, relay):
         secret = relay.get('SECRET', '')
         if not secret:
             raise HTTPException(503, '影院签名服务尚未配置')
-        payload = (path + ':' + str(expires)).encode('utf-8')
+        payload = (path + ':' + str(expires) + ':' + actor).encode('utf-8')
         signature = hmac.new(secret.encode('utf-8'), payload, hashlib.sha256).hexdigest()
         prefix = str(relay.get('PUBLIC_PREFIX') or '/relay').rstrip('/')
         return {
-            'url': f'{prefix}/emoi/cinema/resource/{path}?expires={expires}&signature={signature}',
+            'url': f'{prefix}/emoi/cinema/resource/{path}?expires={expires}&actor={actor}&signature={signature}',
             'expiresAt': expires,
             'expiresIn': RESOURCE_TICKET_TTL,
         }
 
     @app.api_route('/emoi/cinema/resource/{path:path}', methods=['GET', 'HEAD'])
-    async def signed_resource(path: str, request: Request, expires: int, signature: str):
+    async def signed_resource(path: str, request: Request, expires: int, signature: str, actor: str = 'owner'):
         if not RESOURCE_PATH.fullmatch(path):
             raise HTTPException(404, '影院资源不存在')
         now = int(datetime.now(timezone.utc).timestamp())
-        if expires < now or expires > now + RESOURCE_TICKET_TTL:
+        if expires <= now or expires > now + RESOURCE_TICKET_TTL:
             raise HTTPException(401, '影院资源地址已过期或无效')
+        if actor != 'owner':
+            ensure_token_table()
+            with sqlite3.connect(database_path(), timeout=10) as db:
+                row = db.execute('select expires_at, revoked_at, origin, scopes from emoi_cinema_tokens where id = ?', (actor,)).fetchone()
+            if not row or row[1] or datetime.fromisoformat(row[0]) <= datetime.now(timezone.utc):
+                raise HTTPException(401, '影院访问令牌已失效')
+            if 'cinema:read' not in json.loads(row[3]):
+                raise HTTPException(403, '影院访问令牌权限不足')
+            if request.headers.get('origin') != row[2]:
+                raise HTTPException(403, '影院资源不适用于当前网站来源')
         secret = relay.get('SECRET', '')
-        payload = (path + ':' + str(expires)).encode('utf-8')
+        payload = (path + ':' + str(expires) + ':' + actor).encode('utf-8')
         expected = hmac.new(secret.encode('utf-8'), payload, hashlib.sha256).hexdigest()
         if not secret or not hmac.compare_digest(signature, expected):
             raise HTTPException(401, '影院资源签名无效')
@@ -226,7 +236,7 @@ def register(app, relay):
             base_url=BASE, timeout=httpx.Timeout(30, read=90), trust_env=False
         )
         target = '/api/' + path
-        headers = {key: request.headers[key] for key in ('range', 'if-range') if key in request.headers}
+        headers = {key: request.headers[key] for key in ('range', 'if-range', 'last-event-id') if key in request.headers}
         try:
             upstream = await client.send(
                 client.build_request(request.method, target, headers=headers), stream=True
@@ -282,12 +292,12 @@ def register(app, relay):
             timeout = httpx.Timeout(30, read=None) if path == 'events' else httpx.Timeout(30, read=90)
             client = httpx.AsyncClient(base_url=BASE, timeout=timeout, trust_env=False)
             try:
-                headers = {key: request.headers[key] for key in ('range', 'if-range') if key in request.headers}
+                headers = {key: request.headers[key] for key in ('range', 'if-range', 'last-event-id') if key in request.headers}
                 upstream = await client.send(client.build_request(request.method, target, headers=headers), stream=True)
             except httpx.HTTPError as exc:
                 await client.aclose()
                 raise HTTPException(503, '私人影院尚未启动') from exc
-            keep = {k: v for k, v in upstream.headers.items() if k.lower() in {'content-type', 'content-length', 'content-range', 'accept-ranges', 'cache-control', 'x-open-watch-frame-metadata'}}
+            keep = {k: v for k, v in upstream.headers.items() if k.lower() in {'content-type', 'content-length', 'content-range', 'accept-ranges', 'cache-control', 'x-open-watch-frame-metadata', 'x-accel-buffering'}}
             keep.update({'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'cache-control': 'private, no-store'})
             if request.method == 'HEAD':
                 await upstream.aclose()
@@ -296,14 +306,104 @@ def register(app, relay):
             async def cleanup():
                 await upstream.aclose()
                 await client.aclose()
-            return StreamingResponse(upstream.aiter_raw(), status_code=upstream.status_code, headers=keep, background=BackgroundTask(cleanup))
+            async def event_bytes():
+                iterator = upstream.aiter_raw().__aiter__()
+                pending = None
+                try:
+                    while True:
+                        if pending is None:
+                            pending = asyncio.create_task(iterator.__anext__())
+                        done, _ = await asyncio.wait({pending}, timeout=1)
+                        try:
+                            check_cinema_auth(request, 'cinema:read')
+                        except HTTPException:
+                            yield b'event: auth-expired\ndata: {}\n\n'
+                            break
+                        if done:
+                            try:
+                                yield pending.result()
+                            except StopAsyncIteration:
+                                break
+                            pending = None
+                finally:
+                    if pending and not pending.done():
+                        pending.cancel()
+                        await asyncio.gather(pending, return_exceptions=True)
+                    await cleanup()
+            return StreamingResponse(event_bytes() if path == 'events' else upstream.aiter_raw(), status_code=upstream.status_code, headers=keep, background=BackgroundTask(cleanup))
         body = await request.body() if request.method in {'POST', 'DELETE'} else None
         body_limit = 256 * 1024 if path.endswith('/notebook') or path == 'ai/notebook' else 65536
         if body is not None and len(body) > body_limit:
             raise HTTPException(413, '影院请求过大')
+        receipt = None
+        if request.method == 'POST' and re.fullmatch(r'rooms/[a-f0-9-]{36}/notebook', path):
+            try:
+                note = json.loads(body or b'{}')
+            except ValueError:
+                raise HTTPException(400, '笔记参数格式不正确') from None
+            if isinstance(note, dict) and not note.get('id'):
+                request_id = request.headers.get('idempotency-key', '')
+                if not re.fullmatch(r'[a-f0-9-]{36}', request_id):
+                    raise HTTPException(422, '新增笔记必须提供唯一 Idempotency-Key 请求头')
+                db_path = DATA / '影院记录' / 'open-watch-cinema.sqlite'
+                if not db_path.is_file():
+                    raise HTTPException(503, '影院数据库尚未启动')
+                digest = hashlib.sha256(body).hexdigest()
+                key = path + ':' + request_id
+                with sqlite3.connect(db_path, timeout=10) as db:
+                    db.execute('create table if not exists emoi_bridge_receipts (key text primary key, digest text not null, status integer, response blob)')
+                    db.execute('begin immediate')
+                    row = db.execute('select digest,status,response from emoi_bridge_receipts where key=?', (key,)).fetchone()
+                    if row:
+                        if row[0] != digest:
+                            raise HTTPException(409, '同一请求编号不能用于不同笔记')
+                        if row[1] is None:
+                            raise HTTPException(409, '前次保存结果待核对，请刷新笔记；不会自动重复新增')
+                        return Response(row[2], status_code=row[1], media_type='application/json', headers={'cache-control':'no-store'})
+                    db.execute('insert into emoi_bridge_receipts(key,digest) values(?,?)', (key,digest))
+                    db.commit()
+                receipt = (db_path, key)
+        # The pinned runtime has one playback head. Explicit compare-and-set avoids silent overwrites.
+        if request.method == 'POST' and re.fullmatch(r'rooms/[a-f0-9-]{36}/playback', path):
+            try:
+                playback = json.loads(body or b'{}')
+            except ValueError:
+                raise HTTPException(400, '播放参数格式不正确') from None
+            expected = playback.get('expectedPlayback') if isinstance(playback, dict) else None
+            if not isinstance(expected, dict):
+                raise HTTPException(428, '更新播放头前须读取房间并提供 expectedPlayback')
+            async with lock:
+                current = await cinema('GET', '/api/' + path.rsplit('/', 1)[0])
+                if current.status_code != 200:
+                    return Response(current.content, status_code=current.status_code, media_type='application/json')
+                room = current.json()['room']
+                actual = {key: room.get(key) for key in ('lastPositionMs', 'playbackState', 'seekVersion')}
+                if expected != actual:
+                    return JSONResponse({'code':'PLAYBACK_VERSION_CONFLICT','error':'另一端已修改播放进度，请读取最新房间后重试','current':room}, status_code=409)
+                updated = await cinema('POST', '/api/' + path, body=playback)
+                return Response(updated.content, status_code=updated.status_code, media_type='application/json', headers={'cache-control':'no-store'})
         try:
             async with httpx.AsyncClient(base_url=BASE, timeout=30, trust_env=False) as client:
-                response = await client.request(request.method, target, content=body, headers={'content-type': 'application/json'} if body is not None else None)
+                forward = {key: request.headers[key] for key in ('x-owc-expected-room', 'x-owc-expected-seek-version', 'x-owc-notebook-after') if key in request.headers}
+                if body is not None:
+                    forward['content-type'] = 'application/json'
+                response = await client.request(request.method, target, content=body, headers=forward)
+            if receipt:
+                with sqlite3.connect(receipt[0], timeout=10) as db:
+                    db.execute('update emoi_bridge_receipts set status=?,response=? where key=?', (response.status_code, response.content, receipt[1]))
+                    db.commit()
+            if request.method == 'GET' and re.fullmatch(r'rooms/[a-f0-9-]{36}/messages', path) and response.status_code == 200:
+                snapshot = response.json()
+                try:
+                    cursor = int(request.query_params.get('sinceMessageId', '0'))
+                    if cursor < 0:
+                        raise ValueError()
+                except ValueError:
+                    raise HTTPException(422, '消息游标不正确') from None
+                rows = snapshot.get('messages', [])
+                snapshot['messages'] = [row for row in rows if row['id'] > cursor]
+                snapshot['nextMessageId'] = max([cursor] + [row['id'] for row in rows])
+                return JSONResponse(snapshot, headers={'cache-control': 'no-store'})
             return Response(response.content, status_code=response.status_code, media_type=response.headers.get('content-type', 'application/json'), headers={'cache-control': 'no-store'})
         except httpx.HTTPError as exc:
             raise HTTPException(503, '私人影院尚未启动') from exc
