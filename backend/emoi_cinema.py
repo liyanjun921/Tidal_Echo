@@ -32,11 +32,11 @@ ALLOWED_PREFIXES = ('media', 'rooms', 'jobs', 'observer', 'participants', 'ai')
 
 def register(app, relay):
     lock = asyncio.Lock()
-    db_path = relay.get('DB_PATH') or os.environ.get('RELAY_DB', 'relay.db')
-    owner_secret = relay.get('SECRET', '')
+    def database_path():
+        return relay.get('DB_PATH') or os.environ.get('RELAY_DB', 'relay.db')
 
     def ensure_token_table():
-        with sqlite3.connect(db_path, timeout=10) as db:
+        with sqlite3.connect(database_path(), timeout=10) as db:
             db.execute("""
                 create table if not exists emoi_cinema_tokens (
                     id text primary key,
@@ -54,6 +54,7 @@ def register(app, relay):
     def check_cinema_auth(request: Request, scope: str):
         authorization = request.headers.get('authorization', '')
         token = authorization[7:].strip() if authorization.startswith('Bearer ') else ''
+        owner_secret = relay.get('SECRET', '')
         if token and owner_secret and hmac.compare_digest(token, owner_secret):
             return 'owner'
         if not token:
@@ -63,7 +64,7 @@ def register(app, relay):
             raise HTTPException(401, '影院访问令牌无效')
         ensure_token_table()
         digest = hashlib.sha256(token.encode('utf-8')).hexdigest()
-        with sqlite3.connect(db_path, timeout=10) as db:
+        with sqlite3.connect(database_path(), timeout=10) as db:
             db.row_factory = sqlite3.Row
             row = db.execute(
                 "select id, scopes, expires_at, revoked_at from emoi_cinema_tokens where token_hash = ?",
@@ -98,6 +99,8 @@ def register(app, relay):
             body = await request.json()
         except ValueError:
             raise HTTPException(400, '令牌参数格式不正确') from None
+        if not isinstance(body, dict):
+            raise HTTPException(422, '令牌参数必须是对象')
         requested = body.get('scopes', ['cinema:read', 'cinema:write'])
         if not isinstance(requested, list):
             raise HTTPException(422, 'scopes 必须是数组')
