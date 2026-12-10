@@ -1,1 +1,6 @@
-6154eec6ef8f8d2a1831169b2f54952ccab71bea
+local_fallback_commit=6154eec6ef8f8d2a1831169b2f54952ccab71bea
+docker_runtime_repo=https://github.com/liyanjun921/open-watch-cinema
+docker_runtime_branch=feature/shared-cinema-bridge-2026-12-10
+docker_runtime_commit=3b5f49e9fd0f3021b08777a952ca7a57728594bd
+upstream_base_commit=af0e243b09df4e26b47b745fafddc1b0adfd6585
+local_patch=room-message-nonce-idempotency
