@@ -28,6 +28,20 @@ jobs:
           rm .env
       - name: Build the release image
         run: docker build -f Dockerfile.emoi -t emoi:preflight .
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Verify and test the pinned Open Watch Cinema source
+        run: |
+          git clone --depth 1 --branch feature/shared-cinema-bridge-2026-12-10 https://github.com/liyanjun921/open-watch-cinema.git /tmp/open-watch-cinema
+          test "$(git -C /tmp/open-watch-cinema rev-parse HEAD)" = "3b5f49e9fd0f3021b08777a952ca7a57728594bd"
+          cd /tmp/open-watch-cinema
+          npm run check
+          npm test
+      - name: Test the pinned cinema Python storyboard pipeline
+        run: |
+          docker run --rm emoi:preflight python -m unittest discover -s /app/backend/vendor/open_watch_cinema/observer -p 'test_worker.py' -v
+          docker run --rm emoi:preflight bash -lc "cd /app/backend/vendor/open_watch_cinema && python -m unittest discover -s tests/visuals -p 'test_*.py' -v"
       - name: Check initial routing and saved override
         run: |
           docker run --rm \
