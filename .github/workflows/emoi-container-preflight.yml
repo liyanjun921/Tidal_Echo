@@ -41,6 +41,7 @@ jobs:
           cd "$GITHUB_WORKSPACE"
           node --check web/relay-client.js
           node --check web/cinema.js
+          node --check web/sw.js
       - name: Test the pinned cinema Python storyboard pipeline
         run: |
           docker run --rm emoi:preflight python -m unittest discover -s /app/backend/vendor/open_watch_cinema/observer -p 'test_worker.py' -v
