@@ -41,7 +41,7 @@ jobs:
       - name: Test the pinned cinema Python storyboard pipeline
         run: |
           docker run --rm emoi:preflight python -m unittest discover -s /app/backend/vendor/open_watch_cinema/observer -p 'test_worker.py' -v
-          docker run --rm emoi:preflight bash -lc "cd /app/backend/vendor/open_watch_cinema && python -m unittest discover -s tests/visuals -p 'test_*.py' -v"
+          docker run --rm emoi:preflight sh -lc "cd /app/backend/vendor/open_watch_cinema && python -m unittest discover -s tests/visuals -p 'test_*.py' -v"
       - name: Check initial routing and saved override
         run: |
           docker run --rm \
