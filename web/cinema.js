@@ -26,7 +26,46 @@ async function refresh(){const current=epoch;
  if(room)await refreshRoom();
 }
 
-function draw(){if(!root)return;if(video){video.pause();video.removeAttribute('src');video.load();video=null}if(subtitleUrl){URL.revokeObjectURL(subtitleUrl);subtitleUrl=null}root.replaceChildren();const top=el('div','cinema-top'),intro=el('div','cinema-intro');intro.append(el('div','cinema-heading','把电影放进这一晚'),el('p','cinema-hint','选自己的影片，试播画面和声音，再打开房间。AI 只能收到已播放的片段。'));top.append(intro);
+function drawShare(host){
+ const panel=el('section','cinema-share'),head=el('div','cinema-share-head'),copy=el('p','cinema-hint','为同帧签发独立访问令牌。它只允许访问影院，不会暴露 Émoi 主密钥。');
+ head.append(el('h3','','与同帧共享'),btn('创建 24 小时连接',()=>action(create),'primary-button'));
+ panel.append(head,copy);
+ const status=el('p','cinema-hint','正在读取连接状态…'),reveal=el('div','cinema-share-reveal'),list=el('div','cinema-share-tokens');
+ panel.append(status,reveal,list);host.append(panel);
+ async function refresh(){
+  const result=await api('/access-tokens');
+  list.replaceChildren();
+  const rows=result.tokens||[];
+  if(!rows.length)list.append(el('p','cinema-hint','还没有签发过同帧访问令牌。'));
+  for(const item of rows){
+   const row=el('div','cinema-share-token'),meta=el('div','cinema-share-token-meta');
+   meta.append(el('strong','',item.label||'影院客户端'));
+   meta.append(el('small','',String(item.origin||'未绑定来源')+' · 到期 '+new Date(item.expiresAt).toLocaleString('zh-CN')+(item.revokedAt?' · 已撤销':'')));
+   row.append(meta);
+   if(!item.revokedAt&&new Date(item.expiresAt).getTime()>Date.now())row.append(btn('撤销',()=>action(async()=>{await api('/access-tokens/'+encodeURIComponent(item.id),{method:'DELETE'});await refresh();ctx.toast('同帧访问令牌已撤销')}),'quiet-button'));
+   list.append(row);
+  }
+  status.textContent='已登记 '+rows.length+' 个连接令牌；明文只在创建时显示一次。';
+ }
+ async function create(){
+  const issued=await post('/access-tokens',{
+   label:'同帧',
+   origin:'https://xlc-cinema-web.uzhem20.chatgpt.site',
+   scopes:['cinema:read','cinema:write'],
+   ttl_seconds:86400
+  });
+  reveal.replaceChildren();
+  reveal.append(el('strong','','请立即复制这枚令牌'));
+  const input=el('input');input.type='text';input.readOnly=true;input.value=issued.token;input.autocomplete='off';input.spellcheck=false;
+  const actions=el('div','cinema-share-actions');
+  actions.append(btn('复制令牌',async()=>{try{await navigator.clipboard.writeText(issued.token);ctx.toast('已复制，请妥善保管')}catch{prompt('请复制这枚一次性令牌',issued.token)}}));
+  actions.append(btn('隐藏明文',()=>reveal.replaceChildren(el('p','cinema-hint','令牌明文已隐藏；如未复制，需要撤销并重新签发。')),'quiet-button'));
+  reveal.append(input,actions,el('p','cinema-hint','不要把令牌发到聊天记录或公开页面。若遗失，请撤销后重新创建。'));
+  await refresh();
+ }
+ refresh().catch(e=>{status.textContent='共享连接管理暂不可用：'+e.message});
+}
+function draw(){if(!root)return;if(video){video.pause();video.removeAttribute('src');video.load();video=null}if(subtitleUrl){URL.revokeObjectURL(subtitleUrl);subtitleUrl=null}root.replaceChildren();drawShare(root);const top=el('div','cinema-top'),intro=el('div','cinema-intro');intro.append(el('div','cinema-heading','把电影放进这一晚'),el('p','cinema-hint','选自己的影片，试播画面和声音，再打开房间。AI 只能收到已播放的片段。'));top.append(intro);
  const actions=el('div','cinema-actions'),input=el('input');input.type='file';input.accept='.mp4,.m4v,.webm,.mov,.mkv';input.hidden=true;input.onchange=()=>{const file=input.files?.[0];input.value='';if(file)action(()=>upload(file))};actions.append(btn('＋ 导入影片',()=>input.click()),btn('重新扫描',()=>action(refreshScan)));top.append(actions,input);root.append(top);
  const progress=el('p','cinema-progress');progress.id='cinemaProgress';root.append(progress);
  const layout=el('div','cinema-layout'),library=el('section','cinema-library'),screen=el('section','cinema-main');library.append(el('h3','','片库 · '+media.length));
