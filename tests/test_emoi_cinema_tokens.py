@@ -94,6 +94,17 @@ class CinemaScopedTokenTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         return response.json()
 
+    def test_cinema_owner_secret_is_not_accepted_in_query_strings(self):
+        management = self.client.get(
+            "/emoi/cinema/access-tokens?token=" + self.owner_secret
+        )
+        self.assertEqual(management.status_code, 401)
+
+        proxy = self.client.get(
+            "/emoi/cinema/api/health?token=" + self.owner_secret
+        )
+        self.assertEqual(proxy.status_code, 401)
+
     def test_owner_can_issue_list_and_revoke_scoped_token(self):
         issued = self.issue()
         self.assertTrue(issued["token"])
