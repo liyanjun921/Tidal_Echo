@@ -16,7 +16,7 @@ COPY backend backend
 RUN rm -rf backend/vendor/open_watch_cinema \
  && mv /tmp/open-watch-cinema backend/vendor/open_watch_cinema \
  && rm -rf backend/vendor/open_watch_cinema/.git \
- && printf 'upstream_commit=%s\\nfork_commit=%s\\n' "${OPEN_WATCH_CINEMA_UPSTREAM_COMMIT}" "${OPEN_WATCH_CINEMA_COMMIT}" > backend/vendor/open_watch_cinema/SOURCE_COMMIT
+ && printf 'upstream_commit=%s\nfork_commit=%s\n' "${OPEN_WATCH_CINEMA_UPSTREAM_COMMIT}" "${OPEN_WATCH_CINEMA_COMMIT}" > backend/vendor/open_watch_cinema/SOURCE_COMMIT
 COPY examples examples
 COPY web web
 COPY LICENSE NOTICE README.md ./
