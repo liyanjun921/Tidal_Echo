@@ -185,7 +185,7 @@ def register(app, relay):
         secret = relay.get('SECRET', '')
         if not secret:
             raise HTTPException(503, '影院签名服务尚未配置')
-        payload = f'{path}\\n{expires}'.encode('utf-8')
+        payload = (path + ':' + str(expires)).encode('utf-8')
         signature = hmac.new(secret.encode('utf-8'), payload, hashlib.sha256).hexdigest()
         prefix = str(relay.get('PUBLIC_PREFIX') or '/relay').rstrip('/')
         return {
@@ -202,7 +202,7 @@ def register(app, relay):
         if expires < now or expires > now + RESOURCE_TICKET_TTL:
             raise HTTPException(401, '影院资源地址已过期或无效')
         secret = relay.get('SECRET', '')
-        payload = f'{path}\\n{expires}'.encode('utf-8')
+        payload = (path + ':' + str(expires)).encode('utf-8')
         expected = hmac.new(secret.encode('utf-8'), payload, hashlib.sha256).hexdigest()
         if not secret or not hmac.compare_digest(signature, expected):
             raise HTTPException(401, '影院资源签名无效')
