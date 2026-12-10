@@ -73,10 +73,14 @@ class CinemaScopedTokenTests(unittest.TestCase):
         self.db_path = str(Path(self.temp.name) / "relay.sqlite")
         self.secret_patch = patch.object(relay, "SECRET", self.owner_secret)
         self.db_patch = patch.object(relay, "DB_PATH", self.db_path)
+        self.origin = "https://xlc-cinema-web.uzhem20.chatgpt.site"
+        self.origins_patch = patch.object(relay, "ALLOW_ORIGINS", [self.origin])
         self.secret_patch.start()
         self.db_patch.start()
+        self.origins_patch.start()
         self.addCleanup(self.secret_patch.stop)
         self.addCleanup(self.db_patch.stop)
+        self.addCleanup(self.origins_patch.stop)
         self.client = TestClient(relay.app)
         self.addCleanup(self.client.close)
         self.owner_headers = {"Authorization": "Bearer " + self.owner_secret}
@@ -85,7 +89,7 @@ class CinemaScopedTokenTests(unittest.TestCase):
         response = self.client.post(
             "/emoi/cinema/access-tokens",
             headers=self.owner_headers,
-            json={"label": "同帧", "scopes": list(scopes), "ttl_seconds": 3600, **extra},
+            json={"label": "同帧", "origin": self.origin, "scopes": list(scopes), "ttl_seconds": 3600, **extra},
         )
         self.assertEqual(response.status_code, 200, response.text)
         return response.json()
@@ -108,15 +112,26 @@ class CinemaScopedTokenTests(unittest.TestCase):
 
         denied = self.client.get(
             "/emoi/cinema/api/health",
-            headers={"Authorization": "Bearer " + issued["token"]},
+            headers={"Authorization": "Bearer " + issued["token"], "Origin": self.origin},
         )
         self.assertEqual(denied.status_code, 401)
+
+    def test_scoped_token_is_bound_to_the_exact_allowed_origin(self):
+        issued = self.issue()
+        response = self.client.get(
+            "/emoi/cinema/api/health",
+            headers={
+                "Authorization": "Bearer " + issued["token"],
+                "Origin": "https://another-site.example",
+            },
+        )
+        self.assertEqual(response.status_code, 403)
 
     def test_scopes_gate_reads_and_writes_and_delete_stays_owner_only(self):
         read_only = self.issue(("cinema:read",))
         write_only = self.issue(("cinema:write",))
-        read_headers = {"Authorization": "Bearer " + read_only["token"]}
-        write_headers = {"Authorization": "Bearer " + write_only["token"]}
+        read_headers = {"Authorization": "Bearer " + read_only["token"], "Origin": self.origin}
+        write_headers = {"Authorization": "Bearer " + write_only["token"], "Origin": self.origin}
 
         denied_write = self.client.post(
             "/emoi/cinema/api/rooms/open", headers=read_headers, json={}
@@ -134,7 +149,7 @@ class CinemaScopedTokenTests(unittest.TestCase):
 
     def test_scoped_token_can_read_and_write_shared_notebook(self):
         issued = self.issue()
-        headers = {"Authorization": "Bearer " + issued["token"]}
+        headers = {"Authorization": "Bearer " + issued["token"], "Origin": self.origin}
         room_id = "12345678-1234-4234-8234-123456789abc"
         with patch("backend.emoi_cinema.httpx.AsyncClient", FakeCinemaClient):
             read = self.client.get(
@@ -199,7 +214,7 @@ class CinemaScopedTokenTests(unittest.TestCase):
         write_only = self.issue(("cinema:write",))
         denied = self.client.post(
             "/emoi/cinema/resource-tickets",
-            headers={"Authorization": "Bearer " + write_only["token"]},
+            headers={"Authorization": "Bearer " + write_only["token"], "Origin": self.origin},
             json={"path": "media/" + "a" * 24 + "/stream"},
         )
         self.assertEqual(denied.status_code, 403)
