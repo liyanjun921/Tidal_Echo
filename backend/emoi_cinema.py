@@ -57,6 +57,13 @@ def register(app, relay):
                 db.execute("alter table emoi_cinema_tokens add column origin text not null default ''")
             db.commit()
 
+    def check_owner_auth(request: Request):
+        authorization = request.headers.get('authorization', '')
+        token = authorization[7:].strip() if authorization.startswith('Bearer ') else ''
+        owner_secret = relay.get('SECRET', '')
+        if not token or not owner_secret or not hmac.compare_digest(token, owner_secret):
+            raise HTTPException(401, 'unauthorized')
+
     def check_cinema_auth(request: Request, scope: str):
         authorization = request.headers.get('authorization', '')
         token = authorization[7:].strip() if authorization.startswith('Bearer ') else ''
@@ -64,8 +71,7 @@ def register(app, relay):
         if token and owner_secret and hmac.compare_digest(token, owner_secret):
             return 'owner'
         if not token:
-            relay['check_auth'](request)
-            return 'owner'
+            raise HTTPException(401, 'unauthorized')
         if len(token) > 512:
             raise HTTPException(401, '影院访问令牌无效')
         ensure_token_table()
@@ -102,7 +108,7 @@ def register(app, relay):
 
     @app.post('/emoi/cinema/access-tokens')
     async def create_access_token(request: Request):
-        relay['check_auth'](request)
+        check_owner_auth(request)
         try:
             body = await request.json()
         except ValueError:
