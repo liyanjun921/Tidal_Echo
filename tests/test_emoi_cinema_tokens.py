@@ -164,6 +164,24 @@ class CinemaScopedTokenTests(unittest.TestCase):
         self.client.delete('/emoi/cinema/access-tokens/' + issued['id'], headers=self.owner_headers)
         self.assertEqual(self.client.get(path, headers={'Origin': self.origin}).status_code, 401)
 
+    def test_workspace_ticket_requires_same_origin_media_and_signed_mode(self):
+        issued = self.issue()
+        origin = self.origin
+        headers = {'Authorization': 'Bearer ' + issued['token'], 'Origin': origin}
+        resource = 'media/' + 'a' * 24 + '/stream'
+        path = '/emoi/cinema/resource-tickets'
+        normal = self.client.post(path, headers=headers, json={'path': resource}).json()
+        workspace = self.client.post(path, headers=headers, json={'path': resource, 'workspace': True}).json()
+        normal_url = normal['url'].removeprefix('/relay')
+        workspace_url = workspace['url'].removeprefix('/relay')
+        browser = {'Sec-Fetch-Site': 'same-origin'}
+        with patch('backend.emoi_cinema.httpx.AsyncClient', FakeStreamingClient):
+            self.assertEqual(self.client.get(workspace_url, headers=browser).status_code, 206)
+            self.assertEqual(self.client.get(workspace_url, headers={'Origin': origin}).status_code, 403)
+            self.assertEqual(self.client.get(normal_url + '&workspace=true', headers=browser).status_code, 401)
+        self.client.delete('/emoi/cinema/access-tokens/' + issued['id'], headers=self.owner_headers)
+        self.assertEqual(self.client.get(workspace_url, headers=browser).status_code, 401)
+
     def test_origin_removed_from_whitelist_invalidates_token(self):
         issued = self.issue()
         with patch.object(relay, 'ALLOW_ORIGINS', []):
@@ -242,10 +260,23 @@ class CinemaScopedTokenTests(unittest.TestCase):
     def test_scoped_token_cannot_reach_unapproved_library_routes(self):
         issued = self.issue()
         response = self.client.get(
-            "/emoi/cinema/api/library",
+            "/emoi/cinema/api/library/unknown",
             headers={"Authorization": "Bearer " + issued["token"], "Origin": self.origin},
         )
         self.assertEqual(response.status_code, 404)
+
+    def test_library_access_and_automatic_viewing_settings_stay_separate(self):
+        issued = self.issue()
+        headers = {"Authorization": "Bearer " + issued["token"], "Origin": self.origin}
+        with patch("backend.emoi_cinema.httpx.AsyncClient", FakeCinemaClient):
+            library = self.client.get("/emoi/cinema/api/library", headers=headers)
+            self.assertEqual(library.status_code, 200, library.text)
+            self.assertEqual(library.json()["path"], "/api/library")
+        for route in ("library/cleanup", "watch-bridge/codex/login", "watch-bridge/chat"):
+            response = self.client.post("/emoi/cinema/api/" + route, headers=headers, json={})
+            self.assertEqual(response.status_code, 403, response.text)
+        response = self.client.post("/emoi/cinema/api/watch-bridge/chat/transport", headers=headers, json={})
+        self.assertEqual(response.status_code, 404, response.text)
 
     def test_cross_origin_preflight_allows_the_private_sameframe_site(self):
         response = self.client.options(

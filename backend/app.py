@@ -704,7 +704,7 @@ app.add_middleware(
     allow_origins=ALLOW_ORIGINS,
     allow_methods=["*"],
     allow_headers=["*"],
-    expose_headers=["Content-Range", "Accept-Ranges", "ETag", "X-Open-Watch-Frame-Metadata"],
+    expose_headers=["Content-Disposition", "Content-Range", "Accept-Ranges", "ETag", "X-Open-Watch-Frame-Metadata"],
 )
 
 

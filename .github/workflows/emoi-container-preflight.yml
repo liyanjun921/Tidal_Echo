@@ -12,7 +12,7 @@ permissions:
 jobs:
   build-and-smoke:
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - name: Check quick-start shell and lightweight Compose overlay
@@ -31,16 +31,21 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
       - name: Verify and test the pinned Open Watch Cinema source
         run: |
           git clone --depth 1 --branch feature/shared-cinema-bridge-2026-12-10 https://github.com/liyanjun921/open-watch-cinema.git /tmp/open-watch-cinema
           test "$(git -C /tmp/open-watch-cinema rev-parse HEAD)" = "3b5f49e9fd0f3021b08777a952ca7a57728594bd"
           cd /tmp/open-watch-cinema
+          python -m pip install -r observer/requirements.txt
           npm run check
           npm test
           cd "$GITHUB_WORKSPACE"
           node --check web/relay-client.js
           node --check web/cinema-bridge.js
+          node --check backend/cinema-workspace.js
           node --check web/cinema-notebook.js
           node --check web/cinema-shared-ui.js
           node --test tests/cinema-bridge.test.mjs
@@ -92,6 +97,19 @@ jobs:
           test "$(curl --silent --output /dev/null --write-out '%{http_code}' http://127.0.0.1:18080/relay/app/brain)" = 401
           curl --fail --silent -H 'Authorization: Bearer ci-preflight-only' \
             http://127.0.0.1:18080/relay/app/brain | grep -q '"target":"loop"'
+      - name: Verify the full cinema, pinned automation bridge and offline audio model
+        run: |
+          cinema=http://127.0.0.1:18080/relay/emoi/cinema
+          curl -fsS "$cinema/workspace/index.html" -o /tmp/emoi-cinema.html
+          grep -q 'src="./host.js"' /tmp/emoi-cinema.html
+          curl -fsS "$cinema/workspace/app.js" -o /tmp/emoi-cinema.js
+          grep -q 'window.CinemaWorkspace' /tmp/emoi-cinema.js
+          for adapter in chat codex; do
+            curl -fsS -H 'Authorization: Bearer ci-preflight-only' "$cinema/api/watch-bridge/$adapter" |
+              python -c 'import json,sys; assert json.load(sys.stdin)["available"]'
+          done
+          curl -fsS -H 'Authorization: Bearer ci-preflight-only' "$cinema/api/observer/status" |
+            python -c 'import json,sys; assert json.load(sys.stdin)["audio"]["status"] == "available"'
       - name: Smoke-test Room preset, scope isolation, and durable event inbox
         run: |
           python - <<'PY'

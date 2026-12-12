@@ -2,7 +2,7 @@
 (()=>{'use strict';
 const $=(q,r=document)=>r.querySelector(q),el=(tag,cls,text)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!==undefined)n.textContent=text;return n};
 const btn=(label,fn,cls='soft-button')=>{const n=el('button',cls,label);n.type='button';n.onclick=fn;return n};
-let sharedClient=null,playerControl=null,notebook=null,stopEvents=null;
+let sharedClient=null,playerControl=null,notebook=null,stopEvents=null,closeWorkspace=null;
 let ctx,root,epoch=0,poll=null,media=[],selected=null,room=null,rooms=[],guests=[],messages=[],video=null,lastPost=0,posting=Promise.resolve(),subtitleUrl=null,archiveSeen=new Set(),lastSeen=0;
 const api=(path,options)=>ctx.relay.request('/emoi/cinema'+path,options);
 const post=(path,body)=>ctx.relay.json('/emoi/cinema'+path,'POST',body);
@@ -11,11 +11,11 @@ const readyKey=m=>'emoi-cinema-ready-'+m.id+'-'+m.size+'-'+m.modifiedAt;
 const ready=m=>localStorage.getItem(readyKey(m))==='yes';
 const action=(promise)=>Promise.resolve().then(promise).catch(e=>ctx.toast(e.message));
 
-function leave(){stopEvents?.();stopEvents=null;notebook?.dispose();notebook=null;playerControl?.dispose();playerControl=null;sharedClient?.close();sharedClient=null;epoch++;clearInterval(poll);poll=null;if(video){video.pause();video.removeAttribute('src');video.load();video=null}if(subtitleUrl){URL.revokeObjectURL(subtitleUrl);subtitleUrl=null}root=null}
+function leave(){closeWorkspace?.();closeWorkspace=null;stopEvents?.();stopEvents=null;notebook?.dispose();notebook=null;playerControl?.dispose();playerControl=null;sharedClient?.close();sharedClient=null;epoch++;clearInterval(poll);poll=null;if(video){video.pause();video.removeAttribute('src');video.load();video=null}if(subtitleUrl){URL.revokeObjectURL(subtitleUrl);subtitleUrl=null}root=null}
 
 function render({host,toolbar,relay,toast}){leave();ctx={relay,toast};$('#pageAdd').hidden=true;toolbar.replaceChildren();root=el('div','cinema-page');host.append(root);$('#pageFoot').textContent='本机私人片库 · 观影资料按播放头解锁 · 已结束房间只读';
  if(!relay.enabled){root.append(el('p','cinema-hint','先在设置中连接自己的 Émoi 服务器，才能打开私人片库与观影房间。'));return}
- const current=epoch;root.append(el('p','cinema-hint','正在连接本机影院…'));action(async()=>{const status=await api('/status');if(current!==epoch)return;if(!status.connected){root.replaceChildren(el('p','cinema-hint','影院侧服务尚未启动。请使用包含 Node 24 与 FFmpeg 的 Émoi 运行端；影片保存在该运行端的私人持久目录。'));return}sharedClient=relay.cinemaClient();await refresh();stopEvents=sharedClient.events(async event=>{if(!root)return;if(event.type==='room'||event.type==='reconnected'||event.type==='ready')await refresh();else if(!event.roomId||event.roomId===room?.id)await refreshRoom()})});
+ const current=epoch;root.append(el('p','cinema-hint','正在连接本机影院…'));action(async()=>{const status=await api('/status');if(current!==epoch)return;if(!status.connected){root.replaceChildren(el('p','cinema-hint','影院侧服务尚未启动。请使用包含 Node 24 与 FFmpeg 的 Émoi 运行端；影片保存在该运行端的私人持久目录。'));return}sharedClient=relay.cinemaClient();toolbar.append(btn('完整影院',()=>{if(!closeWorkspace)closeWorkspace=CinemaBridge.mountWorkspace(sharedClient,{onClose:()=>{closeWorkspace=null;if(root)refresh().catch(e=>ctx.toast(e.message))}})}));await refresh();stopEvents=sharedClient.events(async event=>{if(!root)return;if(event.type==='room'||event.type==='reconnected'||event.type==='ready')await refresh();else if(!event.roomId||event.roomId===room?.id)await refreshRoom()})});
  $('#workspaceDialog').addEventListener('close',leave,{once:true});
 }
 

@@ -15,6 +15,7 @@ import httpx
 from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from starlette.background import BackgroundTask
+from backend import emoi_cinema_workspace
 
 
 PORT = int(os.environ.get('EMOI_CINEMA_PORT', '4182'))
@@ -26,7 +27,16 @@ CHUNK = 8 * 1024 ** 2
 SAFE_PATH = re.compile(r'[A-Za-z0-9/_-]+')
 TOKEN_SCOPES = {'cinema:read', 'cinema:write'}
 ALLOWED_EXACT = {'health', 'events', 'interaction-settings', 'quick-messages',
-                 'subtitle-settings', 'viewing-settings', 'mcp-connection-info'}
+                 'subtitle-settings', 'viewing-settings', 'mcp-connection-info',
+                 'library', 'library/folders', 'library/rename-folder', 'library/move',
+                 'library/rename', 'library/subtitles', 'library/import', 'library/skip-settings',
+                 'library/cleanup-preview', 'library/cleanup', 'mcp-resume-prompt',
+                 'watch-bridge/settings', 'watch-bridge/chat', 'watch-bridge/codex',
+                 'watch-bridge/codex/account', 'watch-bridge/codex/login'}
+OWNER_ONLY = {'library/cleanup-preview', 'library/cleanup', 'mcp-connection-info',
+              'mcp-resume-prompt', 'watch-bridge/chat', 'watch-bridge/codex',
+              'watch-bridge/codex/account', 'watch-bridge/codex/login'}
+FILE_IMPORT = re.compile(r'library/import|media/[a-f0-9]{24}/relink')
 ALLOWED_PREFIXES = ('media', 'rooms', 'jobs', 'observer', 'participants', 'ai')
 RESOURCE_PATH = re.compile(r'media/[a-f0-9]{24}/(?:stream|subtitles/[A-Za-z0-9_-]+)')
 RESOURCE_TICKET_TTL = 6 * 60 * 60
@@ -34,6 +44,7 @@ RESOURCE_TICKET_TTL = 6 * 60 * 60
 
 def register(app, relay):
     lock = asyncio.Lock()
+    emoi_cinema_workspace.register(app, relay)
     def database_path():
         return relay.get('DB_PATH') or os.environ.get('RELAY_DB', 'relay.db')
 
@@ -202,17 +213,19 @@ def register(app, relay):
         secret = relay.get('SECRET', '')
         if not secret:
             raise HTTPException(503, '影院签名服务尚未配置')
-        payload = (path + ':' + str(expires) + ':' + actor).encode('utf-8')
+        workspace = body.get('workspace') is True
+        payload = (path + ':' + str(expires) + ':' + actor + (':workspace' if workspace else '')).encode('utf-8')
         signature = hmac.new(secret.encode('utf-8'), payload, hashlib.sha256).hexdigest()
         prefix = str(relay.get('PUBLIC_PREFIX') or '/relay').rstrip('/')
+        mode = '&workspace=true' if workspace else ''
         return {
-            'url': f'{prefix}/emoi/cinema/resource/{path}?expires={expires}&actor={actor}&signature={signature}',
+            'url': f'{prefix}/emoi/cinema/resource/{path}?expires={expires}&actor={actor}&signature={signature}{mode}',
             'expiresAt': expires,
             'expiresIn': RESOURCE_TICKET_TTL,
         }
 
     @app.api_route('/emoi/cinema/resource/{path:path}', methods=['GET', 'HEAD'])
-    async def signed_resource(path: str, request: Request, expires: int, signature: str, actor: str = 'owner'):
+    async def signed_resource(path: str, request: Request, expires: int, signature: str, actor: str = 'owner', workspace: bool = False):
         if not RESOURCE_PATH.fullmatch(path):
             raise HTTPException(404, '影院资源不存在')
         now = int(datetime.now(timezone.utc).timestamp())
@@ -226,10 +239,17 @@ def register(app, relay):
                 raise HTTPException(401, '影院访问令牌已失效')
             if 'cinema:read' not in json.loads(row[3]):
                 raise HTTPException(403, '影院访问令牌权限不足')
-            if row[2] not in set(relay.get('ALLOW_ORIGINS') or []) or request.headers.get('origin') != row[2]:
+            if row[2] not in set(relay.get('ALLOW_ORIGINS') or []):
+                raise HTTPException(403, '影院资源不适用于当前网站来源')
+            # The native iframe runs on Émoi, while its parent holds the origin-bound credential.
+            # A separate signed mode allows only browser requests made from Émoi itself.
+            if workspace:
+                if request.headers.get('sec-fetch-site') != 'same-origin':
+                    raise HTTPException(403, '请在 Émoi 完整影院内播放此资源')
+            elif request.headers.get('origin') != row[2]:
                 raise HTTPException(403, '影院资源不适用于当前网站来源')
         secret = relay.get('SECRET', '')
-        payload = (path + ':' + str(expires) + ':' + actor).encode('utf-8')
+        payload = (path + ':' + str(expires) + ':' + actor + (':workspace' if workspace else '')).encode('utf-8')
         expected = hmac.new(secret.encode('utf-8'), payload, hashlib.sha256).hexdigest()
         if not secret or not hmac.compare_digest(signature, expected):
             raise HTTPException(401, '影院资源签名无效')
@@ -280,14 +300,45 @@ def register(app, relay):
             raise HTTPException(404, '影院路径不存在')
         auth_scope = 'cinema:write' if request.method in {'POST', 'DELETE'} else 'cinema:read'
         actor = check_cinema_auth(request, auth_scope)
-        if request.method == 'DELETE' and actor != 'owner':
-            raise HTTPException(403, '删除影院记录仅允许 Émoi 管理凭据')
+        if actor != 'owner' and (request.method == 'DELETE' or path in OWNER_ONLY
+                                 or (path == 'watch-bridge/settings' and request.method == 'POST')):
+            raise HTTPException(403, '请在 Émoi 使用管理凭据进行此操作')
         target = '/api/' + path
         if request.url.query:
             pairs = [(key, value) for key, value in request.query_params.multi_items() if key != 'token']
             if pairs:
                 from urllib.parse import urlencode
                 target += '?' + urlencode(pairs)
+        if request.method == 'POST' and FILE_IMPORT.fullmatch(path):
+            if request.headers.get('content-type') != 'application/octet-stream':
+                raise HTTPException(415, '请选择要明确导入共享片库的影片或字幕文件')
+            try:
+                size = int(request.headers['content-length'])
+                if not 0 < size <= MAX_UPLOAD:
+                    raise ValueError
+            except (KeyError, ValueError):
+                raise HTTPException(413, '文件长度无效或超过 12 GB') from None
+
+            async def file_bytes():
+                remaining = size
+                async for chunk in request.stream():
+                    remaining -= len(chunk)
+                    if remaining < 0:
+                        raise HTTPException(413, '上传文件超过声明长度')
+                    yield chunk
+                if remaining:
+                    raise HTTPException(400, '上传文件不完整')
+
+            try:
+                async with httpx.AsyncClient(base_url=BASE, timeout=180, trust_env=False) as client:
+                    upstream = await client.post(target, content=file_bytes(), headers={
+                        'content-type': 'application/octet-stream', 'content-length': str(size),
+                    })
+                return Response(upstream.content, status_code=upstream.status_code,
+                                media_type='application/json', headers={'cache-control': 'no-store'})
+            except httpx.HTTPError as exc:
+                raise HTTPException(503, '导入未完成，请检查影院连接') from exc
+
         stream = request.method in {'GET', 'HEAD'} and (path.endswith('/stream') or '/subtitles/' in path or path.endswith('/ai-frame') or path == 'events')
         if stream:
             timeout = httpx.Timeout(30, read=None) if path == 'events' else httpx.Timeout(30, read=90)
@@ -405,7 +456,12 @@ def register(app, relay):
                 snapshot['messages'] = [row for row in rows if row['id'] > cursor]
                 snapshot['nextMessageId'] = max([cursor] + [row['id'] for row in rows])
                 return JSONResponse(snapshot, headers={'cache-control': 'no-store'})
-            return Response(response.content, status_code=response.status_code, media_type=response.headers.get('content-type', 'application/json'), headers={'cache-control': 'no-store'})
+            headers = {'cache-control': 'no-store', 'x-content-type-options': 'nosniff'}
+            for name in ('content-disposition', 'content-security-policy'):
+                if name in response.headers:
+                    headers[name] = response.headers[name]
+            return Response(response.content, status_code=response.status_code,
+                            media_type=response.headers.get('content-type', 'application/json'), headers=headers)
         except httpx.HTTPError as exc:
             raise HTTPException(503, '私人影院尚未启动') from exc
 

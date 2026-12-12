@@ -6,24 +6,36 @@ function createClient({base,token,onUnauthorized=()=>{}}){
  if(url.protocol!=='https:'&&!(['localhost','127.0.0.1'].includes(url.hostname)&&url.protocol==='http:'))throw Error('请使用 HTTPS 影院地址');
  if(url.username||url.password||url.search||url.hash)throw Error('影院地址不能包含凭据、查询参数或片段');
  base=url.href.replace(/\/$/,'');let closed=false;const tickets=new Map(),controllers=new Set();
- async function request(path,{body,method='GET',signal,...options}={}){
+ async function fetchResponse(path,{body,method='GET',signal,...options},consume){
   if(closed)throw Error('影院连接已断开');
   if(!path.startsWith('/')||path.startsWith('//')||path.includes('..'))throw Error('影院接口路径无效');
   const controller=new AbortController();controllers.add(controller);const abort=()=>controller.abort();signal?.addEventListener('abort',abort,{once:true});if(signal?.aborted)abort();
   try{
-   const response=await fetch(base+path,{...options,method,body:body===undefined?undefined:JSON.stringify(body),headers:{'Content-Type':'application/json',...options.headers,Authorization:'Bearer '+token},signal:controller.signal,cache:'no-store',credentials:'omit',referrerPolicy:'no-referrer'});
-   const data=await response.json().catch(()=>({}));
+   const response=await fetch(base+path,{...options,method,body,headers:{...options.headers,Authorization:'Bearer '+token},signal:controller.signal,cache:'no-store',credentials:'omit',referrerPolicy:'no-referrer',redirect:'error'});
+   const data=await consume(response);
    if(response.status===401){close();onUnauthorized();}
-   if(!response.ok){const error=Error(data.detail||data.error||'影院请求失败');error.status=response.status;error.data=data;throw error;}
    return data;
   }finally{controllers.delete(controller);signal?.removeEventListener('abort',abort)}
  }
- async function ticket(path,force=false){
+ function raw(path,options){
+  return fetchResponse(path,options,async response=>({
+   status:response.status,body:response.body?await response.blob():null,headers:[...response.headers]
+  }));
+ }
+ async function request(path,{body,headers,...options}={}){
+  const {data,ok,status}=await fetchResponse(path,{...options,body:body===undefined?undefined:JSON.stringify(body),headers:{'Content-Type':'application/json',...headers}},async response=>({
+   data:await response.json().catch(()=>({})),ok:response.ok,status:response.status
+  }));
+  if(!ok){const error=Error(data.detail||data.error||'影院请求失败');error.status=status;error.data=data;throw error;}
+  return data;
+ }
+ async function ticket(path,force=false,workspace=false){
   const resource=String(path).replace(/^\/api\//,'');
   if(!/^media\/[a-f0-9]{24}\/(stream|subtitles\/[A-Za-z0-9_-]+)$/.test(resource))throw Error('影院资源路径无效');
-  const existing=tickets.get(resource);
+  const key=workspace?'workspace:'+resource:resource;
+  const existing=tickets.get(key);
   if(existing&&(existing.pending||(!force&&existing.until>Date.now()+300000)))return existing.promise;
-  const slot={until:Infinity,pending:true};slot.promise=request('/resource-tickets',{method:'POST',body:{path:resource}}).then(data=>{slot.pending=false;slot.until=data.expiresAt*1000;return {...data,url:new URL(data.url,url.origin).href}}).catch(error=>{if(tickets.get(resource)===slot)tickets.delete(resource);throw error});tickets.set(resource,slot);return slot.promise;
+  const slot={until:Infinity,pending:true};slot.promise=request('/resource-tickets',{method:'POST',body:{path:resource,...(workspace?{workspace:true}:{})}}).then(data=>{slot.pending=false;slot.until=data.expiresAt*1000;return {...data,url:new URL(data.url,url.origin).href}}).catch(error=>{if(tickets.get(key)===slot)tickets.delete(key);throw error});tickets.set(key,slot);return slot.promise;
  }
  function events(onEvent,onState=()=>{}){
   const controller=new AbortController();controllers.add(controller);let attempt=0;
@@ -44,7 +56,7 @@ function createClient({base,token,onUnauthorized=()=>{}}){
   }} )().finally(()=>controllers.delete(controller));return ()=>{controller.abort();controllers.delete(controller)};
  }
  function close(){closed=true;token='';tickets.clear();for(const controller of controllers)controller.abort();controllers.clear()}
- return {request,ticket,events,close,get closed(){return closed}};
+ return {request,raw,ticket,events,close,base,get closed(){return closed}};
 }
 function attachPlayer(video,item,client,{onError=()=>{}}={}){
  let disposed=false,timer=null,serial=0,recovering=false,trackId='',initialized=false,errorRetries=0,metadataHandler=null;const tracks=new Map();video.crossOrigin='anonymous';video.playsInline=true;video.preload='metadata';
@@ -60,5 +72,57 @@ function attachPlayer(video,item,client,{onError=()=>{}}={}){
  video.addEventListener('error',failed);window.addEventListener('online',recover);refresh().catch(onError);
  return {subtitle,renew:()=>refresh(true),dispose(){disposed=true;serial++;clearTimeout(timer);if(metadataHandler)video.removeEventListener('loadedmetadata',metadataHandler);window.removeEventListener('online',recover);video.removeEventListener('error',failed);video.pause();video.removeAttribute('src');for(const {node} of tracks.values())node.remove();video.load()}};
 }
-globalThis.CinemaBridge={createClient,attachPlayer};
+function mountWorkspace(client,{onClose=()=>{}}={}){
+ const protocol='emoi-cinema-workspace';
+ const location=new URL(client.base+'/workspace/index.html');
+ const dialog=document.createElement('dialog'), frame=document.createElement('iframe'), close=document.createElement('button');
+ dialog.setAttribute('aria-label','完整影院');
+ dialog.style.cssText='width:100%;height:100%;max-width:none;max-height:none;margin:0;padding:0;border:0;background:#080b12;color:#fff';
+ close.textContent='返回';close.type='button';
+ close.style.cssText='margin:8px;padding:8px 14px;color:inherit;background:#242d42;border:1px solid #66748e;border-radius:8px';
+ close.onclick=()=>dialog.close();
+ frame.title='Open Watch Cinema';frame.referrerPolicy='no-referrer';frame.allow='fullscreen';
+ frame.style.cssText='display:block;width:100%;height:calc(100% - 56px);border:0';
+ const pending=new Map(),subscriptions=new Map();
+ let active=true;
+ function post(type,data){
+  if(active)frame.contentWindow?.postMessage({protocol,type,...data},location.origin);
+ }
+ async function receive(event){
+  if(event.origin!==location.origin||event.source!==frame.contentWindow||event.data?.protocol!==protocol)return;
+  const {type,id,path,options,force}=event.data;
+  if(type==='ready'){post('connect');return}
+  if(typeof id!=='string'||!/^[a-f0-9-]{36}$/.test(id))return;
+  if(type==='cancel'){pending.get(id)?.abort();return}
+  if(type==='unsubscribe'){subscriptions.get(id)?.();subscriptions.delete(id);return}
+  if(type==='subscribe'&&path==='/api/events'&&!subscriptions.size){
+   const unsubscribe=client.events(result=>{
+    if(result.type==='reconnected')post('event',{id,state:'open'});
+    else post('event',{id,result});
+   },state=>{if(state==='连接中断，等待重连')post('event',{id,state:'error'})});
+   subscriptions.set(id,unsubscribe);return;
+  }
+  if(!['request','ticket'].includes(type)||typeof path!=='string'||!path.startsWith('/api/')||pending.has(id))return;
+  const controller=new AbortController();pending.set(id,controller);
+  try{
+   const result=type==='ticket'?await client.ticket(path,force===true,true):
+    await client.raw(path,{method:options?.method,body:options?.body,headers:options?.headers,signal:controller.signal});
+   post('result',{id,result});
+  }catch(error){if(!controller.signal.aborted)post('result',{id,error:error.message})}
+  finally{pending.delete(id)}
+ }
+ function dispose(){
+  if(!active)return;
+  active=false;window.removeEventListener('message',receive);
+  for(const controller of pending.values())controller.abort();
+  for(const unsubscribe of subscriptions.values())unsubscribe();
+  dialog.remove();onClose();
+ }
+ window.addEventListener('message',receive);
+ dialog.addEventListener('close',dispose,{once:true});
+ dialog.append(close,frame);document.body.append(dialog);
+ frame.src=location.href;dialog.showModal();
+ return dispose;
+}
+globalThis.CinemaBridge={createClient,attachPlayer,mountWorkspace};
 })();

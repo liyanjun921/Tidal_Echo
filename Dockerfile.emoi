@@ -1,27 +1,52 @@
-FROM python:3.12-slim
-COPY --from=node:24-bookworm-slim /usr/local/bin/node /usr/local/bin/node
-RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates libstdc++6 libatomic1 ffmpeg && rm -rf /var/lib/apt/lists/*
-WORKDIR /app
-COPY examples/requirements.txt /tmp/loop-requirements.txt
-COPY backend/requirements.txt /tmp/backend-requirements.txt
-COPY backend/ombre-requirements.txt /tmp/ombre-requirements.txt
+FROM node:24-bookworm-slim AS cinema-source
+RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates && rm -rf /var/lib/apt/lists/*
 ARG OPEN_WATCH_CINEMA_REPO=https://github.com/liyanjun921/open-watch-cinema.git
 ARG OPEN_WATCH_CINEMA_BRANCH=feature/shared-cinema-bridge-2026-12-10
 ARG OPEN_WATCH_CINEMA_COMMIT=3b5f49e9fd0f3021b08777a952ca7a57728594bd
 ARG OPEN_WATCH_CINEMA_UPSTREAM_COMMIT=af0e243b09df4e26b47b745fafddc1b0adfd6585
 RUN git clone --depth 1 --single-branch --branch "${OPEN_WATCH_CINEMA_BRANCH}" "${OPEN_WATCH_CINEMA_REPO}" /tmp/open-watch-cinema \
  && test "$(git -C /tmp/open-watch-cinema rev-parse HEAD)" = "${OPEN_WATCH_CINEMA_COMMIT}"
+ARG WATCH_BRIDGE_COMMIT=abcb5df6aabd53a2215902131deee7dee0ec2d08
+RUN git clone --depth 1 --single-branch --branch watch-bridge https://github.com/wynsyl1014/open-watch-cinema.git /tmp/cinema-bridge \
+ && test "$(git -C /tmp/cinema-bridge rev-parse HEAD)" = "${WATCH_BRIDGE_COMMIT}" \
+ && cp -a /tmp/cinema-bridge/watch-bridge /tmp/open-watch-cinema/watch-bridge \
+ && rm -rf /tmp/open-watch-cinema/.git \
+ && printf 'upstream_commit=%s\nfork_commit=%s\nwatch_bridge_commit=%s\n' "${OPEN_WATCH_CINEMA_UPSTREAM_COMMIT}" "${OPEN_WATCH_CINEMA_COMMIT}" "${WATCH_BRIDGE_COMMIT}" > /tmp/open-watch-cinema/SOURCE_COMMIT
+ARG CINEMA_CODEX_VERSION=0.177.3
+RUN npm install --prefix /opt/emoi-codex --no-audit --no-fund "@openai/codex@${CINEMA_CODEX_VERSION}" \
+ && /opt/emoi-codex/node_modules/.bin/codex app-server generate-ts --experimental --out /tmp/codex-schema \
+ && grep -q 'toolOutput.*TurnToolOutput' /tmp/codex-schema/v2/TurnStartParams.ts
+
+FROM python:3.10-slim-bookworm AS cinema-audio
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates ffmpeg libsndfile1 && rm -rf /var/lib/apt/lists/*
+COPY --from=cinema-source /tmp/open-watch-cinema /opt/owc
+RUN pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu torch==1.13.1+cpu torchaudio==0.13.1+cpu \
+ && pip install --no-cache-dir -r /opt/owc/observer/audio-requirements.txt torch==1.13.1+cpu torchaudio==0.13.1+cpu \
+ && pip check
+RUN python /opt/owc/scripts/preparation/download-audio-model.py --data-root /opt/emoi-audio-model
+
+FROM python:3.12-slim-bookworm
+COPY --from=cinema-source /usr/local/bin/node /usr/local/bin/node
+COPY --from=cinema-source /opt/emoi-codex /opt/emoi-codex
+COPY --from=cinema-audio /usr/local /opt/emoi-audio-python
+COPY --from=cinema-audio /opt/emoi-audio-model /opt/emoi-audio-model
+RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates libstdc++6 libatomic1 ffmpeg libsndfile1 && rm -rf /var/lib/apt/lists/* \
+ && ln -s /opt/emoi-codex/node_modules/.bin/codex /usr/local/bin/codex
+WORKDIR /app
+COPY examples/requirements.txt /tmp/loop-requirements.txt
+COPY backend/requirements.txt /tmp/backend-requirements.txt
+COPY backend/ombre-requirements.txt /tmp/ombre-requirements.txt
+COPY --from=cinema-source /tmp/open-watch-cinema /tmp/open-watch-cinema
 RUN pip install --no-cache-dir -r /tmp/backend-requirements.txt -r /tmp/loop-requirements.txt -r /tmp/ombre-requirements.txt -r /tmp/open-watch-cinema/observer/requirements.txt
 COPY backend backend
-RUN rm -rf backend/vendor/open_watch_cinema \
- && mv /tmp/open-watch-cinema backend/vendor/open_watch_cinema \
- && rm -rf backend/vendor/open_watch_cinema/.git \
- && printf 'upstream_commit=%s\nfork_commit=%s\n' "${OPEN_WATCH_CINEMA_UPSTREAM_COMMIT}" "${OPEN_WATCH_CINEMA_COMMIT}" > backend/vendor/open_watch_cinema/SOURCE_COMMIT
+RUN rm -rf backend/vendor/open_watch_cinema && mv /tmp/open-watch-cinema backend/vendor/open_watch_cinema
 COPY examples examples
 COPY web web
 COPY LICENSE NOTICE README.md ./
 COPY docs docs
 COPY scripts scripts
 ENV PORT=8080 RELAY_DB=/data/emoi.db RELAY_UPLOAD_DIR=/data/uploads LOOP_CONFIG=/data/api_loop.config.json LOOP_CACHE_DIR=/data/loop_cache RELAY_BRAIN_FILE=/data/brain_target RELAY_APP_PATH=/ RELAY_ALLOW_ORIGINS=https://xlc-cinema-web.uzhem20.chatgpt.site,http://localhost:8080,http://127.0.0.1:8080
+RUN chmod +x scripts/emoi_cinema_audio.sh
+ENV OWC_AUDIO_PYTHON=/app/scripts/emoi_cinema_audio.sh EMOI_CINEMA_AUDIO_SEED=/opt/emoi-audio-model
 EXPOSE 8080
 CMD ["python", "scripts/run_emoi.py"]

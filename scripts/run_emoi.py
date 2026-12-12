@@ -3,6 +3,7 @@ import os
 import signal
 import shutil
 import subprocess
+import tempfile
 import sys
 import time
 from pathlib import Path
@@ -54,13 +55,24 @@ def stop(signum=None, frame=None):
 signal.signal(signal.SIGTERM, stop)
 signal.signal(signal.SIGINT, stop)
 try:
-    cinema_source = root / 'backend/vendor/open_watch_cinema/server.mjs'
+    cinema_root = Path(os.environ.get('EMOI_CINEMA_SOURCE', root / 'backend/vendor/open_watch_cinema')).resolve()
+    cinema_source = cinema_root / 'server.mjs'
     cinema_node = shutil.which('node')
     if cinema_source.is_file() and cinema_node:
         major = int(subprocess.check_output([cinema_node, '--version'], text=True).strip().lstrip('v').split('.')[0])
         if major >= 24:
             cinema_env = {**os.environ, 'OPEN_BROWSER': '0', 'PORT': os.environ.get('EMOI_CINEMA_PORT', '4182'),
                           'LOCAL_DATA_ROOT': os.environ.get('EMOI_CINEMA_DATA') or str(Path(os.environ.get('RELAY_DB', 'emoi.db')).resolve().parent / 'cinema')}
+            audio_seed = os.environ.get('EMOI_CINEMA_AUDIO_SEED')
+            if audio_seed:
+                model_dir = Path('模型') / '声音描述'
+                target = Path(cinema_env['LOCAL_DATA_ROOT']) / model_dir
+                if not target.exists():
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    with tempfile.TemporaryDirectory(prefix='.audio-seed-', dir=target.parent) as temporary:
+                        prepared = Path(temporary) / target.name
+                        shutil.copytree(Path(audio_seed) / model_dir, prepared, symlinks=True)
+                        prepared.rename(target)
             children.append(subprocess.Popen([cinema_node, str(cinema_source)], env=cinema_env, cwd=cinema_source.parent))
         else:
             print('Cinema unavailable: Node.js 24+ is required', flush=True)
